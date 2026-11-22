@@ -36,6 +36,12 @@ Nothing changes on the console or in the game: you need a capture card and a gra
 
 </div>
 
+> **Native macOS (Apple Silicon · Metal GPU) Port — `feat/macos-metal` branch**
+>
+> This branch adds a full native **macOS 14+ (`arm64`)** port of PushFPS built on **Apple Metal Compute + VideoToolbox HW decoding**, enabling **30 → 60 / 120 FPS** real-time frame generation, local **1080p / 2K / 4K** Metal CAS upscaling, and direct **Xbox Series X|S Remote Play** (WebRTC + USB-C/Bluetooth controller + haptics + remote standby/reboot) on M1–M4 Macs with zero capture card or Windows/NVIDIA dependencies.
+>
+> See **[macos-port/README.md](macos-port/README.md)** for full architecture notes, measured Apple M4 benchmarks, changelog, build instructions, and the macOS Wi-Fi 6 / AWDL low-latency guide.
+
 ---
 
 ## Why PushFPS
