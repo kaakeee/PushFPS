@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Native Apple Silicon (M4) Metal fragment shader for PushFPS:
+// - Zero-copy VideoToolbox NV12 (BT.709 limited range) AND BGRA rendering
+// - Hardware bilinear RG16Float bidirectional optical-flow interpolation
+// - GPU Live HUD Lock + GTA VI HUD protection boxes
+// - Optional Contrast-Adaptive Sharpening (CAS) for 2K/4K clarity
+#include <metal_stdlib>
+using namespace metal;
+
+struct VertexOut {
+    float4 position [[position]];
+    float2 texCoord;
+};
+
+struct FrameUniforms {
+    float4 viewRect;        // NDC rect: (xMin, yMin, xMax, yMax)
+    float4 srcRect;         // UV crop: (uMin, vMin, uMax, vMax)
+    float phase;            // 0 = frame A, 1 = frame B
+    float mode;             // 0 = real frame A (zero-latency passthrough), 1 = GPU motion-compensated interpolation
+    float hudMaskOn;        // Live HUD Lock texture active
+    float hudBoxCount;      // Number of game-preset HUD protection boxes (0..4)
+    float2 frameSize;       // Picture width, height in pixels
+    float2 fieldGrid;       // Motion field blocks (x, y)
+    float blockSize;        // Pixels per block (16 or 32)
+    float errLow;           // Occlusion blend low threshold (24/255)
+    float errHigh;          // Occlusion blend high threshold (48/255)
+    float hudFeatherPx;     // Feather edge width in pixels (6 for GTA VI)
+    float brightness;       // -0.5..0.5 (neutral 0)
+    float contrast;         // 0.5..1.5 (neutral 1)
+    float saturation;       // 0..2 (neutral 1)
+    float gamma;            // 0.5..2 (neutral 1)
+    float showHudOutline;   // 1 = draw subtle PushFPS neon outline around HUD boxes
+    float isNv12;           // 1 = zero-copy VideoToolbox NV12 BT.709, 0 = BGRA8Unorm
+    float sharpness;        // 0..0.5 Contrast-Adaptive Sharpening strength
+    float pad2;
+    float4 hudBoxes[4];     // Each box: (left, top, right, bottom) normalized 0..1
+};
+
+vertex VertexOut pushfps_vertex(uint vid [[vertex_id]],
+                                constant FrameUniforms& u [[buffer(0)]]) {
+    const float2 corners[4] = {
+        float2(0.0, 0.0),
+        float2(1.0, 0.0),
+        float2(0.0, 1.0),
+        float2(1.0, 1.0)
+    };
+    const float2 c = corners[vid];
+    const float x = mix(u.viewRect.x, u.viewRect.z, c.x);
+    const float y = mix(u.viewRect.w, u.viewRect.y, c.y);
+    VertexOut out;
+    out.position = float4(x, y, 0.0, 1.0);
+    out.texCoord = float2(mix(u.srcRect.x, u.srcRect.z, c.x),
+                          mix(u.srcRect.y, u.srcRect.w, c.y));
+    return out;
+}
+
+static inline float3 nv12ToRgb709(float yRaw, float2 cbcrRaw) {
+    const float y  = (yRaw - (16.0 / 255.0)) * (255.0 / 219.0);
+    const float cb = (cbcrRaw.x - (128.0 / 255.0)) * (255.0 / 224.0);
+    const float cr = (cbcrRaw.y - (128.0 / 255.0)) * (255.0 / 224.0);
+    const float r  = y + 1.5748   * cr;
+    const float g  = y - 0.187324 * cb - 0.468124 * cr;
+    const float b  = y + 1.8556   * cb;
+    return clamp(float3(r, g, b), 0.0, 1.0);
+}
+
+static inline float3 sampleFrame(texture2d<float> texY,
+                                 texture2d<float> texCbCr,
+                                 sampler s,
+                                 float2 uv,
+                                 bool isNv12) {
+    if (isNv12) {
+        return nv12ToRgb709(texY.sample(s, uv).r, texCbCr.sample(s, uv).rg);
+    }
+    return texY.sample(s, uv).rgb;
+}
+
+// Lightweight 5-tap Contrast-Adaptive Sharpening (CAS) for crisp 2K/4K streaming
+static inline float3 sampleFrameCAS(texture2d<float> texY,
+                                    texture2d<float> texCbCr,
+                                    sampler s,
+                                    float2 uv,
+                                    float2 invSize,
+                                    bool isNv12,
+                                    float sharpness) {
+    const float3 c = sampleFrame(texY, texCbCr, s, uv, isNv12);
+    if (sharpness <= 0.001) return c;
+    const float3 n = sampleFrame(texY, texCbCr, s, uv + float2(0.0, -invSize.y), isNv12);
+    const float3 e = sampleFrame(texY, texCbCr, s, uv + float2( invSize.x, 0.0), isNv12);
+    const float3 w = sampleFrame(texY, texCbCr, s, uv + float2(-invSize.x, 0.0), isNv12);
+    const float3 so = sampleFrame(texY, texCbCr, s, uv + float2(0.0,  invSize.y), isNv12);
+
+    const float3 mn = min(min(min(n, so), min(e, w)), c);
+    const float3 mx = max(max(max(n, so), max(e, w)), c);
+    const float3 amp = sqrt(clamp(min(mn, 1.0 - mx) / max(mx, float3(1e-4)), 0.0, 1.0));
+    const float3 wt = -amp * (sharpness * 0.25);
+    const float3 sharpened = (c + (n + so + e + w) * wt) / (1.0 + 4.0 * wt);
+    return clamp(sharpened, 0.0, 1.0);
+}
+
+fragment float4 pushfps_fragment(VertexOut in [[stage_in]],
+                                 constant FrameUniforms& u [[buffer(0)]],
+                                 texture2d<float> texA_Y    [[texture(0)]],
+                                 texture2d<float> texA_CbCr [[texture(1)]],
+                                 texture2d<float> texB_Y    [[texture(2)]],
+                                 texture2d<float> texB_CbCr [[texture(3)]],
+                                 texture2d<float> fieldF    [[texture(4)]],
+                                 texture2d<float> fieldK    [[texture(5)]],
+                                 texture2d<float> hudMask   [[texture(6)]]) {
+    constexpr sampler linearClamp(coord::normalized, address::clamp_to_edge, filter::linear);
+    const float2 uv = in.texCoord;
+    const float2 p = uv * u.frameSize;
+    const float2 invSize = 1.0 / max(u.frameSize, float2(1.0));
+    const bool isNv12 = (u.isNv12 > 0.5);
+    float3 color;
+
+    // Evaluate game-preset HUD protection boxes (e.g. GTA VI minimap, health, weapon/wanted).
+    float boxWeight = 0.0;
+    bool onOutline = false;
+    const int nBoxes = int(u.hudBoxCount + 0.5);
+    const float feather = max(u.hudFeatherPx, 1.0);
+    for (int i = 0; i < 4; ++i) {
+        if (i >= nBoxes) break;
+        const float4 b = u.hudBoxes[i];
+        const float2 pxMin = b.xy * u.frameSize;
+        const float2 pxMax = b.zw * u.frameSize;
+        const float dLeft   = p.x - pxMin.x;
+        const float dRight  = pxMax.x - p.x;
+        const float dTop    = p.y - pxMin.y;
+        const float dBottom = pxMax.y - p.y;
+        const float minD = min(min(dLeft, dRight), min(dTop, dBottom));
+        const float w = clamp(minD / feather, 0.0, 1.0);
+        boxWeight = max(boxWeight, w);
+        if (u.showHudOutline > 0.5 && minD >= 0.0 && minD <= 2.2) {
+            onOutline = true;
+        }
+    }
+
+    if (u.mode < 0.5) {
+        color = sampleFrameCAS(texA_Y, texA_CbCr, linearClamp, uv, invSize, isNv12, u.sharpness);
+    } else {
+        const float t = u.phase;
+        // Hardware bilinear sample directly from RG16Float GPU optical flow fields!
+        const float2 vf = fieldF.sample(linearClamp, uv).xy;
+        const float2 vk = -fieldK.sample(linearClamp, uv).xy;
+
+        const float2 uvA1 = (p - t * vf) * invSize;
+        const float2 uvB1 = (p + (1.0 - t) * vf) * invSize;
+        const float2 uvA2 = (p - t * vk) * invSize;
+        const float2 uvB2 = (p + (1.0 - t) * vk) * invSize;
+
+        const float3 a1 = sampleFrame(texA_Y, texA_CbCr, linearClamp, uvA1, isNv12);
+        const float3 b1 = sampleFrame(texB_Y, texB_CbCr, linearClamp, uvB1, isNv12);
+        const float3 a2 = sampleFrame(texA_Y, texA_CbCr, linearClamp, uvA2, isNv12);
+        const float3 b2 = sampleFrame(texB_Y, texB_CbCr, linearClamp, uvB2, isNv12);
+
+        const float e1 = dot(abs(a1 - b1), float3(1.0 / 3.0));
+        const float e2 = dot(abs(a2 - b2), float3(1.0 / 3.0));
+        const float eps = 4.0 / 255.0;
+        const float w1 = 1.0 / ((e1 + eps) * (e1 + eps));
+        const float w2 = 1.0 / ((e2 + eps) * (e2 + eps));
+        float3 c = (mix(a1, b1, t) * w1 + mix(a2, b2, t) * w2) / (w1 + w2);
+
+        const float occlusion = smoothstep(u.errLow, u.errHigh, min(e1, e2));
+        const bool firstBetter = e1 <= e2;
+        const float3 nearSample = t < 0.5 ? (firstBetter ? a1 : a2) : (firstBetter ? b1 : b2);
+        c = mix(c, nearSample, occlusion);
+
+        float hudProtect = boxWeight;
+        if (u.hudMaskOn > 0.5) {
+            hudProtect = max(hudProtect, hudMask.sample(linearClamp, uv).r);
+        }
+        if (hudProtect > 0.001) {
+            const float3 held = (t < 0.5)
+                ? sampleFrameCAS(texA_Y, texA_CbCr, linearClamp, uv, invSize, isNv12, u.sharpness)
+                : sampleFrameCAS(texB_Y, texB_CbCr, linearClamp, uv, invSize, isNv12, u.sharpness);
+            c = mix(c, held, hudProtect);
+        }
+        color = c;
+    }
+
+    color = (color - 0.5) * u.contrast + 0.5 + u.brightness;
+    const float luma = dot(color, float3(0.2126, 0.7152, 0.0722));
+    color = mix(float3(luma), color, u.saturation);
+    color = pow(clamp(color, 0.0, 1.0), float3(1.0 / max(u.gamma, 0.1)));
+
+    if (onOutline) {
+        // PushFPS neon accent (#89F52A) border for visual HUD box verification
+        color = mix(color, float3(0.537, 0.961, 0.165), 0.85);
+    }
+    return float4(color, 1.0);
+}

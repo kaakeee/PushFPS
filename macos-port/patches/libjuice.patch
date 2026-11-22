@@ -1,0 +1,37 @@
+diff --git a/src/agent.c b/src/agent.c
+index 6d1dcf2..054ba17 100644
+--- a/src/agent.c
++++ b/src/agent.c
+@@ -960,7 +960,7 @@ int agent_bookkeeping(juice_agent_t *agent, timestamp_t *next_timestamp) {
+ 					break;
+ 				}
+ 
+-				if (ret >= 0) {
++				if (ret >= 0 || entry->retransmissions > 0) {
+ 					--entry->retransmissions;
+ 					if (entry->retransmissions < 0) {
+ 						entry->next_transmission = now + LAST_STUN_RETRANSMISSION_TIMEOUT;
+diff --git a/src/udp.c b/src/udp.c
+index fddd773..c85196c 100644
+--- a/src/udp.c
++++ b/src/udp.c
+@@ -78,11 +78,17 @@ static socket_t create_socket_for_addrinfo(const udp_socket_config_t *config,
+ #endif
+ #endif
+ 
+-	// Set buffer size up to 1 MiB for performance
+-	const sockopt_t buffer_size = 1 * 1024 * 1024;
++	// Set buffer size up to 2 MiB for high-bitrate 2K/4K streaming bursts
++	const sockopt_t buffer_size = 2 * 1024 * 1024;
+ 	setsockopt(sock, SOL_SOCKET, SO_RCVBUF, (const char *)&buffer_size, sizeof(buffer_size));
+ 	setsockopt(sock, SOL_SOCKET, SO_SNDBUF, (const char *)&buffer_size, sizeof(buffer_size));
+ 
++#if defined(__APPLE__) && defined(SO_NET_SERVICE_TYPE) && defined(NET_SERVICE_TYPE_VI)
++	// Mark WebRTC media UDP sockets as Interactive Video (WMM AC_VI) for macOS Wi-Fi 6 QoS
++	const int net_svc = NET_SERVICE_TYPE_VI;
++	setsockopt(sock, SOL_SOCKET, SO_NET_SERVICE_TYPE, (const char *)&net_svc, sizeof(net_svc));
++#endif
++
+ 	ctl_t nbio = 1;
+ 	if (ioctlsocket(sock, FIONBIO, &nbio)) {
+ 		JLOG_ERROR("Setting non-blocking mode on UDP socket failed, errno=%d", sockerrno);

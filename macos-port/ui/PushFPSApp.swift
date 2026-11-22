@@ -1,0 +1,1266 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import AppKit
+import Combine
+import MetalKit
+import SwiftUI
+import simd
+
+// MARK: - PushFPS Theme
+
+enum PushTheme {
+    static let bg = Color(red: 0.067, green: 0.075, blue: 0.094)
+    static let card = Color(red: 0.106, green: 0.118, blue: 0.145)
+    static let cardAlt = Color(red: 0.137, green: 0.153, blue: 0.188)
+    static let stroke = Color.white.opacity(0.09)
+    static let accent = Color(red: 0.537, green: 0.961, blue: 0.165) // #89F52A
+    static let accentDark = Color(red: 0.051, green: 0.102, blue: 0.016)
+    static let warn = Color(red: 0.98, green: 0.75, blue: 0.22)
+    static let err = Color(red: 0.96, green: 0.34, blue: 0.34)
+    static let text1 = Color.white
+    static let text2 = Color.white.opacity(0.74)
+    static let text3 = Color.white.opacity(0.50)
+}
+
+// MARK: - Game Presets (ported directly from qml/Veyra/PushGamePresets.js)
+
+struct GamePreset: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let subtitle: String
+    let featherPx: Float
+    let boxes: [SIMD4<Float>] // (left, top, right, bottom) normalized 0..1
+
+    static let all: [GamePreset] = [
+        GamePreset(
+            id: "gta6",
+            name: "GTA VI · 2K (60/120 FPS)",
+            subtitle: "2560×1440 · 60 FPS (2×) por defecto · 120 FPS (4×) para retransmitir · Protección de HUD",
+            featherPx: 6,
+            boxes: [
+                SIMD4<Float>(0.012, 0.72, 0.19, 0.97),
+                SIMD4<Float>(0.80, 0.02, 0.99, 0.14),
+                SIMD4<Float>(0.012, 0.02, 0.20, 0.10)
+            ]
+        ),
+        GamePreset(
+            id: "open-world-bl",
+            name: "Mundo abierto · minimapa abajo-izq",
+            subtitle: "Protege el minimapa en la esquina inferior izquierda",
+            featherPx: 6,
+            boxes: [SIMD4<Float>(0.012, 0.72, 0.20, 0.97)]
+        ),
+        GamePreset(
+            id: "open-world-tr",
+            name: "Mundo abierto · minimapa arriba-der",
+            subtitle: "Protege minimapa o brújula arriba a la derecha",
+            featherPx: 6,
+            boxes: [SIMD4<Float>(0.80, 0.025, 0.985, 0.30)]
+        ),
+        GamePreset(
+            id: "action-corners",
+            name: "Acción · HUD esquinas inferiores",
+            subtitle: "Salud abajo-izq, arma y munición abajo-der",
+            featherPx: 6,
+            boxes: [
+                SIMD4<Float>(0.012, 0.80, 0.30, 0.98),
+                SIMD4<Float>(0.70, 0.80, 0.988, 0.98)
+            ]
+        ),
+        GamePreset(
+            id: "racing",
+            name: "Carreras · velocímetro abajo-der",
+            subtitle: "Velocímetro, marchas y minimapa abajo a la derecha",
+            featherPx: 6,
+            boxes: [SIMD4<Float>(0.72, 0.68, 0.99, 0.98)]
+        ),
+        GamePreset(
+            id: "shooter",
+            name: "Shooter · 4 esquinas",
+            subtitle: "Protege elementos HUD pequeños en las cuatro esquinas",
+            featherPx: 4,
+            boxes: [
+                SIMD4<Float>(0.01, 0.02, 0.20, 0.16),
+                SIMD4<Float>(0.80, 0.02, 0.99, 0.16),
+                SIMD4<Float>(0.01, 0.84, 0.24, 0.98),
+                SIMD4<Float>(0.76, 0.84, 0.99, 0.98)
+            ]
+        ),
+        GamePreset(
+            id: "cinematic",
+            name: "Cinemático · sin cajas HUD",
+            subtitle: "Toda la imagen recibe generación de cuadros",
+            featherPx: 6,
+            boxes: []
+        )
+    ]
+
+    static func byId(_ id: String) -> GamePreset {
+        all.first(where: { $0.id == id }) ?? all[0]
+    }
+}
+
+// MARK: - ViewModel
+
+final class PushFPSViewModel: ObservableObject {
+    let bridge = PushFPSBridge.shared()
+
+    @Published var snapshot: PushFPSSnapshot
+    @Published var consoles: [PushFPSXboxConsole] = []
+    @Published var selectedConsoleId: String = ""
+    @Published var captureDevices: [PushFPSCaptureDevice] = []
+    @Published var selectedCaptureId: String = ""
+
+    @Published var signingIn: Bool = false
+    @Published var signInCode: String = ""
+    @Published var signInUrl: String = "https://www.microsoft.com/link"
+    @Published var loadingConsoles: Bool = false
+    @Published var bannerError: String = ""
+    @Published var bannerInfo: String = ""
+
+    @Published var targetMode: Int
+    @Published var upscaleMode: Int
+    @Published var presetId: String
+    @Published var hudLock: Bool
+    @Published var hudBoxesEnabled: Bool
+    @Published var showHudOutline: Bool
+    @Published var removeDuplicates: Bool
+    @Published var pacingRepair: Bool
+    @Published var lowLatency: Bool
+    @Published var quality: Int
+    @Published var showStats: Bool
+    @Published var gamepadEnabled: Bool
+    @Published var audioEnabled: Bool
+    @Published var audioVolume: Double
+    @Published var audioTrimMs: Int
+    @Published var fillMode: Int
+    @Published var screenMaxHz: Int = 60
+    @Published var powerBusy: Bool = false
+
+    private var timer: Timer?
+    private var focusObservers: [NSObjectProtocol] = []
+    private var didAutoConnect = false
+
+    init() {
+        let b = PushFPSBridge.shared()
+        self.snapshot = b.pollSnapshot()
+        self.targetMode = Int(b.targetMode)
+        self.upscaleMode = Int(b.upscaleMode)
+        self.presetId = b.presetId
+        self.hudLock = b.hudLock
+        self.hudBoxesEnabled = b.hudBoxesEnabled
+        self.showHudOutline = b.showHudOutline
+        self.removeDuplicates = b.removeDuplicates
+        self.pacingRepair = b.pacingRepair
+        self.lowLatency = b.lowLatency
+        self.quality = Int(b.quality)
+        self.showStats = b.showStats
+        self.gamepadEnabled = b.gamepadEnabled
+        self.audioEnabled = b.audioEnabled
+        self.audioVolume = Double(b.audioVolume)
+        self.audioTrimMs = Int(b.audioTrimMs)
+        self.fillMode = Int(b.fillMode)
+
+        applyPresetBoxes(GamePreset.byId(presetId))
+        refreshCaptureDevices()
+        updateScreenRefreshRate()
+
+        if snapshot.xboxSignedIn {
+            refreshConsoles()
+        }
+
+        timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.snapshot = self.bridge.pollSnapshot()
+            self.updateScreenRefreshRate()
+        }
+
+        let nc = NotificationCenter.default
+        focusObservers.append(nc.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.bridge.setWindowFocused(true)
+        })
+        focusObservers.append(nc.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.bridge.setWindowFocused(false)
+        })
+    }
+
+    deinit {
+        timer?.invalidate()
+        for o in focusObservers { NotificationCenter.default.removeObserver(o) }
+    }
+
+    func updateScreenRefreshRate() {
+        let hz = Int(NSScreen.main?.maximumFramesPerSecond ?? 60)
+        if hz != screenMaxHz { screenMaxHz = hz }
+    }
+
+    var activePreset: GamePreset { GamePreset.byId(presetId) }
+
+    func selectPreset(_ id: String) {
+        presetId = id
+        bridge.presetId = id
+        let preset = GamePreset.byId(id)
+        applyPresetBoxes(preset)
+        if id == "gta6" {
+            // Ensure optimal GTA VI 120 FPS settings
+            setHudLock(true)
+            setHudBoxesEnabled(true)
+            setRemoveDuplicates(true)
+        }
+        bridge.saveConfig()
+    }
+
+    func applyPresetBoxes(_ preset: GamePreset) {
+        let zero = SIMD4<Float>(0, 0, 0, 0)
+        let b0 = preset.boxes.count > 0 ? preset.boxes[0] : zero
+        let b1 = preset.boxes.count > 1 ? preset.boxes[1] : zero
+        let b2 = preset.boxes.count > 2 ? preset.boxes[2] : zero
+        let b3 = preset.boxes.count > 3 ? preset.boxes[3] : zero
+        bridge.applyHudBoxesCount(Int32(preset.boxes.count), box0: b0, box1: b1, box2: b2, box3: b3, featherPx: preset.featherPx)
+    }
+
+    func setTargetMode(_ mode: Int) { targetMode = mode; bridge.targetMode = Int32(mode) }
+    func setUpscaleMode(_ mode: Int) { upscaleMode = mode; bridge.upscaleMode = Int32(mode) }
+    var upscaleLabel: String {
+        switch upscaleMode {
+        case 0: return "1080p"
+        case 2: return "4K"
+        default: return "2K"
+        }
+    }
+    func setHudLock(_ v: Bool) { hudLock = v; bridge.hudLock = v }
+    func setHudBoxesEnabled(_ v: Bool) { hudBoxesEnabled = v; bridge.hudBoxesEnabled = v }
+    func setShowHudOutline(_ v: Bool) { showHudOutline = v; bridge.showHudOutline = v }
+    func setRemoveDuplicates(_ v: Bool) {
+        removeDuplicates = v
+        bridge.removeDuplicates = v
+        pacingRepair = bridge.pacingRepair
+    }
+    func setPacingRepair(_ v: Bool) {
+        pacingRepair = v
+        bridge.pacingRepair = v
+        removeDuplicates = bridge.removeDuplicates
+        lowLatency = bridge.lowLatency
+    }
+    func setLowLatency(_ v: Bool) {
+        lowLatency = v
+        bridge.lowLatency = v
+        quality = Int(bridge.quality)
+        pacingRepair = bridge.pacingRepair
+    }
+    func setQuality(_ q: Int) {
+        quality = q
+        bridge.quality = Int32(q)
+        lowLatency = bridge.lowLatency
+    }
+    func setShowStats(_ v: Bool) { showStats = v; bridge.showStats = v }
+    func setGamepadEnabled(_ v: Bool) { gamepadEnabled = v; bridge.gamepadEnabled = v }
+    func setAudioEnabled(_ v: Bool) { audioEnabled = v; bridge.audioEnabled = v }
+    func setAudioVolume(_ v: Double) { audioVolume = v; bridge.audioVolume = Float(v) }
+    func setAudioTrimMs(_ ms: Int) {
+        let clamped = max(-250, min(250, ms))
+        audioTrimMs = clamped
+        bridge.audioTrimMs = Int32(clamped)
+    }
+    func setFillMode(_ m: Int) { fillMode = m; bridge.fillMode = Int32(m) }
+
+    // MARK: Xbox Actions
+
+    func beginXboxSignIn() {
+        bannerError = ""
+        bannerInfo = ""
+        signingIn = true
+        signInCode = ""
+        bridge.beginXboxSignIn(codeHandler: { [weak self] code, uri in
+            guard let self else { return }
+            self.signInCode = code
+            self.signInUrl = uri
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(code, forType: .string)
+            self.bannerInfo = "Código copiado al portapapeles. Pegalo en \(uri)"
+        }, completion: { [weak self] ok, err in
+            guard let self else { return }
+            self.signingIn = false
+            self.signInCode = ""
+            if ok {
+                self.bannerInfo = "Cuenta de Xbox conectada correctamente."
+                self.snapshot = self.bridge.pollSnapshot()
+                self.refreshConsoles()
+            } else if let err, !err.isEmpty {
+                self.bannerError = err
+            }
+        })
+    }
+
+    func cancelXboxSignIn() {
+        bridge.cancelXboxSignIn()
+        signingIn = false
+        signInCode = ""
+    }
+
+    func openSignInPage() {
+        if !signInCode.isEmpty {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(signInCode, forType: .string)
+        }
+        if let url = URL(string: signInUrl) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func signOutXbox() {
+        bridge.signOutXbox()
+        consoles = []
+        selectedConsoleId = ""
+        bannerInfo = "Sesión de Xbox cerrada."
+        bannerError = ""
+        snapshot = bridge.pollSnapshot()
+    }
+
+    func refreshConsoles() {
+        loadingConsoles = true
+        bannerError = ""
+        bridge.refreshXboxConsoles { [weak self] list, err in
+            guard let self else { return }
+            self.loadingConsoles = false
+            self.consoles = list
+            if let err, !err.isEmpty {
+                self.bannerError = err
+            } else if list.isEmpty {
+                self.bannerInfo = "No se encontraron consolas Xbox con funciones remotas habilitadas en esta cuenta."
+            } else if self.selectedConsoleId.isEmpty || !list.contains(where: { $0.serverId == self.selectedConsoleId }) {
+                self.selectedConsoleId = list[0].serverId
+            }
+            if !list.isEmpty && !self.didAutoConnect && ProcessInfo.processInfo.environment["PUSHFPS_AUTO_CONNECT"] == "1" {
+                self.didAutoConnect = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    if !self.snapshot.running {
+                        self.connectSelectedConsole()
+                    }
+                }
+            }
+        }
+    }
+
+    func connectSelectedConsole() {
+        guard !selectedConsoleId.isEmpty else { return }
+        bannerError = ""
+        bannerInfo = ""
+        applyPresetBoxes(activePreset)
+        bridge.connectXboxServerId(selectedConsoleId)
+    }
+
+    func sleepSelectedConsole() {
+        let targetId = selectedConsoleId.isEmpty ? (consoles.first?.serverId ?? "") : selectedConsoleId
+        guard !targetId.isEmpty else {
+            bannerError = "Seleccioná una consola Xbox primero."
+            return
+        }
+        powerBusy = true
+        bannerError = ""
+        bannerInfo = "Enviando comando de reposo (apagado simple) a tu Xbox…"
+        bridge.sleepXboxServerId(targetId) { [weak self] ok, msg in
+            guard let self else { return }
+            self.powerBusy = false
+            if ok {
+                self.bannerInfo = msg
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) {
+                    self.refreshConsoles()
+                }
+            } else {
+                self.bannerError = msg
+            }
+        }
+    }
+
+    func rebootSelectedConsole() {
+        let targetId = selectedConsoleId.isEmpty ? (consoles.first?.serverId ?? "") : selectedConsoleId
+        guard !targetId.isEmpty else {
+            bannerError = "Seleccioná una consola Xbox primero."
+            return
+        }
+        powerBusy = true
+        bannerError = ""
+        bannerInfo = "Reiniciando tu Xbox (soft reboot) para destrabar el encoder de video…"
+        bridge.rebootXboxServerId(targetId) { [weak self] ok, msg in
+            guard let self else { return }
+            self.powerBusy = false
+            if ok {
+                self.bannerInfo = msg
+                DispatchQueue.main.asyncAfter(deadline: .now() + 15.0) {
+                    self.refreshConsoles()
+                }
+            } else {
+                self.bannerError = msg
+            }
+        }
+    }
+
+    func wakeSelectedConsole() {
+        let targetId = selectedConsoleId.isEmpty ? (consoles.first?.serverId ?? "") : selectedConsoleId
+        guard !targetId.isEmpty else { return }
+        powerBusy = true
+        bannerError = ""
+        bannerInfo = "Despertando tu Xbox…"
+        bridge.wakeXboxServerId(targetId) { [weak self] ok, msg in
+            guard let self else { return }
+            self.powerBusy = false
+            if ok {
+                self.bannerInfo = msg
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
+                    self.refreshConsoles()
+                }
+            } else {
+                self.bannerError = msg
+            }
+        }
+    }
+
+    func startTestPattern() {
+        bannerError = ""
+        applyPresetBoxes(activePreset)
+        bridge.startTestPattern(false)
+    }
+
+    func refreshCaptureDevices() {
+        captureDevices = bridge.listCaptureDevices()
+        if selectedCaptureId.isEmpty, let first = captureDevices.first {
+            selectedCaptureId = first.uniqueId
+        }
+    }
+
+    func startSelectedCapture() {
+        guard !selectedCaptureId.isEmpty else { return }
+        bannerError = ""
+        applyPresetBoxes(activePreset)
+        if !bridge.startCaptureDevice(selectedCaptureId) {
+            bannerError = "No se pudo abrir el dispositivo de captura. Verificá los permisos de Cámara en Ajustes del Sistema."
+        }
+    }
+
+    func stopSession() {
+        bridge.stopAll()
+    }
+}
+
+// MARK: - Metal NSViewRepresentable
+
+struct MetalCanvasView: NSViewRepresentable {
+    @ObservedObject var vm: PushFPSViewModel
+    let onToggleFullscreen: () -> Void
+
+    func makeNSView(context: Context) -> PushFPSMetalView {
+        let view = PushFPSMetalView(frame: .zero, device: MTLCreateSystemDefaultDevice())
+        vm.bridge.attach(view)
+        view.onDoubleClick = { onToggleFullscreen() }
+        view.onToggleStats = { DispatchQueue.main.async { vm.setShowStats(!vm.showStats) } }
+        view.onEscape = {
+            if let win = NSApp.keyWindow, win.styleMask.contains(.fullScreen) {
+                win.toggleFullScreen(nil)
+            }
+        }
+        return view
+    }
+
+    func updateNSView(_ view: PushFPSMetalView, context: Context) {
+        view.fillMode = Int32(vm.fillMode)
+        view.upscaleMode = Int32(vm.upscaleMode)
+        view.showHudOutline = vm.showHudOutline
+    }
+}
+
+// MARK: - Main Content View
+
+struct ContentView: View {
+    @StateObject private var vm = PushFPSViewModel()
+    @State private var showToolbar = true
+
+    var body: some View {
+        ZStack {
+            PushTheme.bg.ignoresSafeArea()
+            if vm.snapshot.running {
+                PlayerScreen(vm: vm, showToolbar: $showToolbar)
+            } else {
+                HomeScreen(vm: vm)
+            }
+        }
+        .preferredColorScheme(.dark)
+        .frame(minWidth: 960, minHeight: 680)
+    }
+}
+
+// MARK: - Home Screen
+
+struct HomeScreen: View {
+    @ObservedObject var vm: PushFPSViewModel
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                headerView
+
+                if !vm.bannerError.isEmpty {
+                    bannerBox(text: vm.bannerError, color: PushTheme.err) { vm.bannerError = "" }
+                } else if vm.snapshot.xboxState == 5 && !vm.snapshot.xboxMessage.isEmpty {
+                    bannerBox(text: vm.snapshot.xboxMessage, color: PushTheme.err) {}
+                } else if vm.snapshot.xboxState == 4 && !vm.snapshot.xboxMessage.isEmpty {
+                    bannerBox(text: vm.snapshot.xboxMessage, color: PushTheme.warn) {}
+                } else if !vm.bannerInfo.isEmpty {
+                    bannerBox(text: vm.bannerInfo, color: PushTheme.accent) { vm.bannerInfo = "" }
+                }
+
+                xboxCard
+                controllerCard
+                gtaProfileCard
+                audioAndDisplayCard
+                localSourcesCard
+                footerView
+            }
+            .padding(24)
+            .frame(maxWidth: 780)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private var headerView: some View {
+        HStack(alignment: .center, spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 0) {
+                    Text("Push").font(.system(size: 32, weight: .black, design: .rounded)).italic().foregroundColor(PushTheme.text1)
+                    Text("FPS").font(.system(size: 32, weight: .black, design: .rounded)).italic().foregroundColor(PushTheme.accent)
+                    Text("  macOS · Xbox Edition")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(PushTheme.accent)
+                        .padding(.horizontal, 10).padding(.vertical, 4)
+                        .background(PushTheme.accent.opacity(0.14))
+                        .cornerRadius(6)
+                        .padding(.leading, 10)
+                }
+                Text("Xbox Series S por red (WebRTC + VideoToolbox Zero-Copy) · Motor Metal GPU (Apple M4) · Reescalado 1080p / 2K / 4K")
+                    .font(.system(size: 13))
+                    .foregroundColor(PushTheme.text2)
+            }
+            Spacer()
+            displayHzBadge
+        }
+    }
+
+    private var displayHzBadge: some View {
+        HStack(spacing: 6) {
+            Circle().fill((vm.targetMode == 2 ? vm.screenMaxHz >= 120 : vm.screenMaxHz >= 60) ? PushTheme.accent : PushTheme.warn).frame(width: 8, height: 8)
+            Text("Metal \(vm.upscaleLabel) · \(vm.screenMaxHz) Hz")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(PushTheme.text1)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(PushTheme.card)
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(PushTheme.stroke, lineWidth: 1))
+        .cornerRadius(8)
+    }
+
+    private func bannerBox(text: String, color: Color, onClose: @escaping () -> Void) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(text).font(.system(size: 13)).foregroundColor(PushTheme.text1)
+            Spacer()
+            Button("✕") { onClose() }.buttonStyle(.plain).foregroundColor(PushTheme.text2)
+        }
+        .padding(12)
+        .background(color.opacity(0.15))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(color.opacity(0.65), lineWidth: 1))
+        .cornerRadius(10)
+    }
+
+    // MARK: Card 1 - Xbox Series S por red
+
+    private var xboxCard: some View {
+        SectionCard(title: "Xbox Series S por red (Remote Play)", subtitle: "Protocolo nativo xHome WebRTC · Mismo motor que PushFPS Windows") {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(vm.snapshot.xboxSignedIn ? "Cuenta de Xbox conectada" : "Cuenta de Xbox no iniciada")
+                            .font(.system(size: 14, weight: .semibold)).foregroundColor(PushTheme.text1)
+                        Text(vm.snapshot.xboxSignedIn
+                             ? "Token guardado cifrado localmente en esta Mac (AES-256-GCM)."
+                             : "Iniciá sesión en microsoft.com/link con código de dispositivo. PushFPS nunca ve tu contraseña.")
+                            .font(.system(size: 12)).foregroundColor(PushTheme.text3)
+                    }
+                    Spacer()
+                    if vm.snapshot.xboxSignedIn {
+                        Button("Actualizar consolas") { vm.refreshConsoles() }
+                            .buttonStyle(SecondaryButtonStyle())
+                            .disabled(vm.loadingConsoles)
+                        Button("Cerrar sesión") { vm.signOutXbox() }
+                            .buttonStyle(SecondaryButtonStyle())
+                    } else if vm.signingIn {
+                        ProgressView().scaleEffect(0.75)
+                        Button("Cancelar") { vm.cancelXboxSignIn() }
+                            .buttonStyle(SecondaryButtonStyle())
+                    } else {
+                        Button("Iniciar sesión con Xbox") { vm.beginXboxSignIn() }
+                            .buttonStyle(PrimaryButtonStyle())
+                    }
+                }
+
+                if !vm.signInCode.isEmpty {
+                    VStack(spacing: 10) {
+                        Text("Abrí \(vm.signInUrl) e ingresá este código:")
+                            .font(.system(size: 13)).foregroundColor(PushTheme.text2)
+                        Text(vm.signInCode)
+                            .font(.system(size: 32, weight: .bold, design: .monospaced))
+                            .kerning(4)
+                            .foregroundColor(PushTheme.accent)
+                        Button("Copiar código y abrir microsoft.com/link") { vm.openSignInPage() }
+                            .buttonStyle(PrimaryButtonStyle())
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(16)
+                    .background(PushTheme.accent.opacity(0.08))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(PushTheme.accent.opacity(0.6), lineWidth: 1))
+                    .cornerRadius(10)
+                }
+
+                if vm.snapshot.xboxSignedIn {
+                    Divider().background(PushTheme.stroke)
+                    if vm.loadingConsoles {
+                        HStack(spacing: 8) {
+                            ProgressView().scaleEffect(0.75)
+                            Text("Buscando consolas Xbox en tu cuenta…").font(.system(size: 13)).foregroundColor(PushTheme.text2)
+                        }
+                    } else if vm.consoles.isEmpty {
+                        Text("No se detectaron consolas. En tu Xbox Series S abrí Configuración → Dispositivos y conexiones → Funciones remotas → Habilitar funciones remotas.")
+                            .font(.system(size: 12)).foregroundColor(PushTheme.text2)
+                    } else {
+                        VStack(spacing: 8) {
+                            ForEach(vm.consoles, id: \.serverId) { c in
+                                let selected = vm.selectedConsoleId == c.serverId
+                                HStack {
+                                    Circle()
+                                        .fill(c.powerState == "On" ? PushTheme.accent : (c.powerState == "ConnectedStandby" ? PushTheme.warn : Color.gray))
+                                        .frame(width: 9, height: 9)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(c.name.isEmpty ? "Xbox" : c.name)
+                                            .font(.system(size: 14, weight: .semibold)).foregroundColor(PushTheme.text1)
+                                        Text("\(c.consoleType) · Estado: \(translatePower(c.powerState))")
+                                            .font(.system(size: 12)).foregroundColor(PushTheme.text3)
+                                    }
+                                    Spacer()
+                                    if selected {
+                                        Text("Seleccionada").font(.system(size: 11, weight: .semibold)).foregroundColor(PushTheme.accent)
+                                    }
+                                }
+                                .padding(10)
+                                .background(selected ? PushTheme.accent.opacity(0.12) : PushTheme.cardAlt)
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(selected ? PushTheme.accent : PushTheme.stroke, lineWidth: 1))
+                                .cornerRadius(8)
+                                .onTapGesture { vm.selectedConsoleId = c.serverId }
+                            }
+                        }
+
+                        HStack(spacing: 10) {
+                            Button(vm.powerBusy ? "Enviando…" : "Reposo (apagado simple)") {
+                                vm.sleepSelectedConsole()
+                            }
+                            .buttonStyle(WarnButtonStyle())
+                            .disabled(vm.selectedConsoleId.isEmpty || vm.powerBusy)
+                            .help("Envía apagado simple / reposo (NO apagado total) para resetear la conexión")
+
+                            Button("Reiniciar Xbox") {
+                                vm.rebootSelectedConsole()
+                            }
+                            .buttonStyle(SecondaryButtonStyle())
+                            .disabled(vm.selectedConsoleId.isEmpty || vm.powerBusy)
+                            .help("Reinicio suave del sistema Xbox si el video de Remote Play quedó colgado")
+
+                            if let sel = vm.consoles.first(where: { $0.serverId == vm.selectedConsoleId }), sel.powerState != "On" {
+                                Button("Despertar") { vm.wakeSelectedConsole() }
+                                    .buttonStyle(SecondaryButtonStyle())
+                                    .disabled(vm.powerBusy)
+                            }
+
+                            Spacer()
+                            Button("Conectar a Xbox") { vm.connectSelectedConsole() }
+                                .buttonStyle(PrimaryButtonStyle())
+                                .disabled(vm.selectedConsoleId.isEmpty || vm.powerBusy)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Card 2 - Joystick Xbox USB-C
+
+    private var controllerCard: some View {
+        SectionCard(title: "Joystick de Xbox (USB-C / Bluetooth)", subtitle: "Soporte nativo macOS GameController · Envío a 120 Hz hacia tu Xbox") {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Circle()
+                        .fill(vm.snapshot.controllerConnected ? PushTheme.accent : (vm.snapshot.controllerUsbDetected ? PushTheme.warn : Color.gray))
+                        .frame(width: 10, height: 10)
+                    VStack(alignment: .leading, spacing: 2) {
+                        if vm.snapshot.controllerConnected {
+                            Text("Conectado: \(vm.snapshot.controllerName)")
+                                .font(.system(size: 14, weight: .semibold)).foregroundColor(PushTheme.text1)
+                            Text(vm.snapshot.controllerHaptics
+                                 ? "Listo para jugar · Vibración soportada"
+                                 : "Listo para jugar por cable USB-C (macOS no habilita vibración por USB, sí todos los botones y ejes)")
+                                .font(.system(size: 12)).foregroundColor(PushTheme.text3)
+                        } else if vm.snapshot.controllerUsbDetected {
+                            Text("Mando Xbox detectado en USB (\(vm.snapshot.controllerUsbName)), esperando permiso de macOS")
+                                .font(.system(size: 13, weight: .semibold)).foregroundColor(PushTheme.warn)
+                            Text("Aceptá el aviso '¿Permitir accesorio?' de macOS o revisá Ajustes del Sistema → Controles de juegos.")
+                                .font(.system(size: 12)).foregroundColor(PushTheme.text3)
+                        } else {
+                            Text("Ningún joystick detectado todavía")
+                                .font(.system(size: 14, weight: .semibold)).foregroundColor(PushTheme.text2)
+                            Text("Conectá tu joystick de Xbox por un cable USB-C de datos (no solo carga). En cuanto lo enchufes aparecerá acá al instante.")
+                                .font(.system(size: 12)).foregroundColor(PushTheme.text3)
+                        }
+                    }
+                    Spacer()
+                    Toggle("Enviar a Xbox", isOn: Binding(get: { vm.gamepadEnabled }, set: { vm.setGamepadEnabled($0) }))
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                }
+
+                if vm.snapshot.controllerConnected {
+                    liveControllerPreview
+                }
+            }
+        }
+    }
+
+    private var liveControllerPreview: some View {
+        let mask = vm.snapshot.controllerButtons
+        let labels: [(String, UInt16)] = [
+            ("A", 16), ("B", 32), ("X", 64), ("Y", 128),
+            ("LB", 4096), ("RB", 8192), ("Menu", 4), ("View", 8), ("Xbox", 2),
+            ("↑", 256), ("↓", 512), ("←", 1024), ("→", 2048), ("L3", 16384), ("R3", 32768)
+        ]
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                ForEach(labels, id: \.0) { item in
+                    let on = (mask & item.1) != 0
+                    Text(item.0)
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundColor(on ? PushTheme.accentDark : PushTheme.text3)
+                        .padding(.horizontal, 6).padding(.vertical, 3)
+                        .background(on ? PushTheme.accent : PushTheme.cardAlt)
+                        .cornerRadius(4)
+                }
+            }
+            HStack(spacing: 18) {
+                Text(String(format: "Stick Izq: %+.2f, %+.2f", Double(vm.snapshot.leftX) / 32767.0, Double(vm.snapshot.leftY) / 32767.0))
+                Text(String(format: "Stick Der: %+.2f, %+.2f", Double(vm.snapshot.rightX) / 32767.0, Double(vm.snapshot.rightY) / 32767.0))
+                Text(String(format: "LT: %d%%  RT: %d%%", Int(Double(vm.snapshot.leftTrigger) * 100.0 / 65535.0), Int(Double(vm.snapshot.rightTrigger) * 100.0 / 65535.0)))
+            }
+            .font(.system(size: 11, design: .monospaced))
+            .foregroundColor(PushTheme.text2)
+        }
+        .padding(10)
+        .background(Color.black.opacity(0.28))
+        .cornerRadius(8)
+    }
+
+    // MARK: Card 3 - Perfil GTA VI 2K (60 FPS por defecto, 120 FPS opcional)
+
+    private var gtaProfileCard: some View {
+        SectionCard(title: "Perfil GTA VI · 2K (60 FPS / 120 FPS)", subtitle: "Resolución 2K (2560×1440) · 60 FPS (2×) por defecto · 120 FPS (4×) opcional para retransmitir") {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Perfil de juego").font(.system(size: 13, weight: .medium)).foregroundColor(PushTheme.text1)
+                    Spacer()
+                    Picker("", selection: Binding(get: { vm.presetId }, set: { vm.selectPreset($0) })) {
+                        ForEach(GamePreset.all) { p in
+                            Text(p.name).tag(p.id)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 280)
+                }
+                Text(vm.activePreset.subtitle)
+                    .font(.system(size: 12)).foregroundColor(PushTheme.text3)
+
+                Divider().background(PushTheme.stroke)
+
+                HStack(alignment: .center, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("FPS objetivo (Metal GPU)").font(.system(size: 13, weight: .medium)).foregroundColor(PushTheme.text1)
+                        Text(vm.targetMode == 0
+                             ? "Sin generación de cuadros · Latencia mínima (0 ms de buffer)"
+                             : (vm.targetMode == 2 && vm.screenMaxHz < 120
+                                ? "Modo stream 120 FPS (4×): generando 120 FPS en Metal para captura/OBS (pantalla \(vm.screenMaxHz) Hz)"
+                                : (vm.targetMode == 1
+                                   ? "Por defecto: 60 FPS (2×) en juegos de 30 FPS · Auto-passthrough 0 ms si el juego ya va a 60 FPS"
+                                   : "Ajusta los FPS de salida automáticamente al refresco del monitor")))
+                            .font(.system(size: 11.5))
+                            .foregroundColor(vm.targetMode == 2 && vm.screenMaxHz < 120 ? PushTheme.warn : PushTheme.text3)
+                    }
+                    Spacer()
+                    PushSegmentedControl(
+                        options: [(0, "Off"), (1, "60 FPS"), (2, "120 FPS"), (3, "Monitor")],
+                        selection: Binding(get: { vm.targetMode }, set: { vm.setTargetMode($0) })
+                    )
+                }
+
+                HStack(alignment: .center, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Resolución de reescalado Metal").font(.system(size: 13, weight: .medium)).foregroundColor(PushTheme.text1)
+                        Text("Reescalado local en GPU Metal + nitidez CAS · No cambia la resolución 4K de tu consola Xbox")
+                            .font(.system(size: 11.5))
+                            .foregroundColor(PushTheme.text3)
+                    }
+                    Spacer()
+                    PushSegmentedControl(
+                        options: [(0, "1080p"), (1, "2K"), (2, "4K")],
+                        selection: Binding(get: { vm.upscaleMode }, set: { vm.setUpscaleMode($0) })
+                    )
+                }
+
+                toggleRow("Protección de HUD del perfil (\(vm.activePreset.boxes.count) zonas)",
+                          hint: "Mantiene intactos el minimapa, barras de salud/enfoque y estrellas de GTA VI sin interpolarlos",
+                          isOn: Binding(get: { vm.hudBoxesEnabled }, set: { vm.setHudBoxesEnabled($0) }))
+
+                toggleRow("Mostrar bordes verdes de HUD (calibración)",
+                          hint: "Dibuja un recuadro verde sobre las zonas protegidas para comprobar el encuadre en GTA VI",
+                          isOn: Binding(get: { vm.showHudOutline }, set: { vm.setShowHudOutline($0) }))
+
+                toggleRow("Live HUD Lock",
+                          hint: "Detecta automáticamente texto, miras y barras fijas en cada cuadro para que no se borroneen",
+                          isOn: Binding(get: { vm.hudLock }, set: { vm.setHudLock($0) }))
+
+                toggleRow("Quitar cuadros duplicados (60 Hz → 30 FPS)",
+                          hint: "Esencial para juegos de 30 FPS como GTA VI transmitidos dentro de una señal de 60 Hz",
+                          isOn: Binding(get: { vm.removeDuplicates }, set: { vm.setRemoveDuplicates($0) }))
+
+                toggleRow("Baja latencia (un toque)",
+                          hint: "Usa estimación rápida (bloques de 32 px) y desactiva Frame Pacing Repair para menor demora",
+                          isOn: Binding(get: { vm.lowLatency }, set: { vm.setLowLatency($0) }))
+
+                toggleRow("Frame Pacing Repair",
+                          hint: "Activalo solo si un juego bloqueado a 30 FPS se ve con tirones rítmicos",
+                          isOn: Binding(get: { vm.pacingRepair }, set: { vm.setPacingRepair($0) }))
+
+                HStack {
+                    Text("Precisión de movimiento (Metal)").font(.system(size: 13, weight: .medium)).foregroundColor(PushTheme.text1)
+                    Spacer()
+                    PushSegmentedControl(
+                        options: [(0, "Rápido"), (1, "Fino")],
+                        selection: Binding(get: { vm.quality }, set: { vm.setQuality($0) })
+                    )
+                }
+
+                toggleRow("Mostrar estadísticas en pantalla (tecla Tab)",
+                          hint: "Muestra FPS de entrada/salida, latencia, RTT de red y decodificador VideoToolbox",
+                          isOn: Binding(get: { vm.showStats }, set: { vm.setShowStats($0) }))
+            }
+        }
+    }
+
+    // MARK: Card 4 - Audio & Aspect
+
+    private var audioAndDisplayCard: some View {
+        SectionCard(title: "Sonido y pantalla", subtitle: "Audio Opus 48 kHz sincronizado automáticamente con la demora de generación de cuadros") {
+            VStack(alignment: .leading, spacing: 12) {
+                toggleRow("Audio de Xbox", hint: "Reproduce el sonido de la consola por los parlantes o auriculares de la Mac",
+                          isOn: Binding(get: { vm.audioEnabled }, set: { vm.setAudioEnabled($0) }))
+                HStack {
+                    Text("Volumen").font(.system(size: 13)).foregroundColor(PushTheme.text1)
+                    Slider(value: Binding(get: { vm.audioVolume }, set: { vm.setAudioVolume($0) }), in: 0...1)
+                    Text("\(Int(vm.audioVolume * 100))%").font(.system(size: 12, design: .monospaced)).foregroundColor(PushTheme.text2).frame(width: 42)
+                }
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Ajuste manual de Lip-Sync").font(.system(size: 13)).foregroundColor(PushTheme.text1)
+                        Text("Se suma al retardo automático del motor de cuadros").font(.system(size: 11.5)).foregroundColor(PushTheme.text3)
+                    }
+                    Spacer()
+                    Button("-10 ms") { vm.setAudioTrimMs(vm.audioTrimMs - 10) }.buttonStyle(SecondaryButtonStyle())
+                    Text("\(vm.audioTrimMs >= 0 ? "+" : "")\(vm.audioTrimMs) ms")
+                        .font(.system(size: 12, design: .monospaced)).foregroundColor(PushTheme.text1).frame(width: 64)
+                    Button("+10 ms") { vm.setAudioTrimMs(vm.audioTrimMs + 10) }.buttonStyle(SecondaryButtonStyle())
+                    if vm.audioTrimMs != 0 {
+                        Button("0") { vm.setAudioTrimMs(0) }.buttonStyle(SecondaryButtonStyle())
+                    }
+                }
+                HStack {
+                    Text("Ajuste de imagen").font(.system(size: 13)).foregroundColor(PushTheme.text1)
+                    Spacer()
+                    PushSegmentedControl(
+                        options: [(0, "Barras"), (1, "Recortar"), (2, "Estirar")],
+                        selection: Binding(get: { vm.fillMode }, set: { vm.setFillMode($0) })
+                    )
+                }
+            }
+        }
+    }
+
+    // MARK: Card 5 - Test & Capture Card
+
+    private var localSourcesCard: some View {
+        SectionCard(title: "Prueba instantánea y Capturadora HDMI", subtitle: "Probá el motor Metal 30 → 120 FPS ahora mismo sin encender la consola, o usá una capturadora USB") {
+            HStack(spacing: 12) {
+                Button("Probar 30 → 120 FPS (escena GTA VI)") { vm.startTestPattern() }
+                    .buttonStyle(SecondaryButtonStyle())
+                Spacer()
+                if !vm.captureDevices.isEmpty {
+                    Picker("", selection: $vm.selectedCaptureId) {
+                        ForEach(vm.captureDevices, id: \.uniqueId) { d in
+                            Text(d.name).tag(d.uniqueId)
+                        }
+                    }
+                    .labelsHidden().frame(width: 200)
+                    Button("Conectar HDMI") { vm.startSelectedCapture() }
+                        .buttonStyle(SecondaryButtonStyle())
+                }
+            }
+        }
+    }
+
+    private var footerView: some View {
+        HStack {
+            Text("PushFPS v4.2.0 · Puerto nativo macOS (Apple Silicon Metal + VideoToolbox + libdatachannel + GameController) · GPL-3.0")
+                .font(.system(size: 11)).foregroundColor(PushTheme.text3)
+            Spacer()
+            Text(vm.bridge.isPortableMode ? "Modo portable" : "Modo estándar")
+                .font(.system(size: 11)).foregroundColor(PushTheme.accent.opacity(0.8))
+        }
+        .padding(.top, 4)
+    }
+
+    private func toggleRow(_ title: String, hint: String, isOn: Binding<Bool>) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 13, weight: .medium)).foregroundColor(PushTheme.text1)
+                Text(hint).font(.system(size: 11.5)).foregroundColor(PushTheme.text3)
+            }
+            Spacer()
+            Toggle("", isOn: isOn).toggleStyle(.switch).labelsHidden()
+        }
+    }
+
+    private func translatePower(_ p: String) -> String {
+        switch p {
+        case "On": return "Encendida"
+        case "ConnectedStandby": return "En reposo (lista para despertar)"
+        case "Off": return "Apagada"
+        default: return p.isEmpty ? "Desconocido" : p
+        }
+    }
+}
+
+// MARK: - Player Screen (Metal 120 FPS Canvas + Floating Controls + Telemetry HUD)
+
+struct PlayerScreen: View {
+    @ObservedObject var vm: PushFPSViewModel
+    @Binding var showToolbar: Bool
+
+    var body: some View {
+        ZStack {
+            MetalCanvasView(vm: vm, onToggleFullscreen: toggleFullscreen)
+                .ignoresSafeArea()
+
+            // Connecting overlay while Xbox wakes up / negotiates WebRTC
+            if vm.snapshot.sourceKind == "xbox" && vm.snapshot.xboxState != 3 {
+                VStack(spacing: 14) {
+                    ProgressView().scaleEffect(1.2)
+                    Text(vm.snapshot.xboxMessage.isEmpty ? "Conectando con Xbox Series S…" : vm.snapshot.xboxMessage)
+                        .font(.system(size: 15, weight: .semibold)).foregroundColor(PushTheme.text1)
+                        .multilineTextAlignment(.center)
+                    Button("Cancelar") { vm.stopSession() }
+                        .buttonStyle(SecondaryButtonStyle())
+                }
+                .padding(24)
+                .background(PushTheme.card.opacity(0.92))
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(PushTheme.stroke, lineWidth: 1))
+                .cornerRadius(14)
+            } else if vm.snapshot.sourceKind == "xbox" && vm.snapshot.noVideoWarning {
+                VStack(spacing: 12) {
+                    Text("La Xbox conectó pero no está enviando video")
+                        .font(.system(size: 15, weight: .bold)).foregroundColor(PushTheme.warn)
+                    Text("Si un juego quedó trabado o la sesión anterior se cortó, poné la Xbox en reposo (apagado simple) para reiniciar su transmisión sin apagarla del todo.")
+                        .font(.system(size: 12.5)).foregroundColor(PushTheme.text2)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 420)
+                    HStack(spacing: 10) {
+                        Button(vm.powerBusy ? "Enviando…" : "Reposo (apagado simple)") {
+                            vm.sleepSelectedConsole()
+                        }
+                        .buttonStyle(WarnButtonStyle())
+                        .disabled(vm.powerBusy)
+                        Button(vm.powerBusy ? "…" : "Reiniciar Xbox (destrabar video)") {
+                            vm.rebootSelectedConsole()
+                        }
+                        .buttonStyle(PrimaryButtonStyle())
+                        .disabled(vm.powerBusy)
+                        Button("Desconectar") { vm.stopSession() }
+                            .buttonStyle(SecondaryButtonStyle())
+                    }
+                }
+                .padding(22)
+                .background(PushTheme.card.opacity(0.94))
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(PushTheme.warn.opacity(0.55), lineWidth: 1))
+                .cornerRadius(14)
+            }
+
+            VStack(spacing: 0) {
+                if showToolbar {
+                    playerToolbar
+                }
+                HStack(alignment: .top) {
+                    if vm.showStats {
+                        statsOverlay
+                    }
+                    Spacer()
+                }
+                .padding(14)
+                Spacer()
+            }
+        }
+    }
+
+    private var playerToolbar: some View {
+        HStack(spacing: 10) {
+            Button("← Salir") { vm.stopSession() }
+                .buttonStyle(SecondaryButtonStyle())
+                .fixedSize()
+
+            PushSegmentedControl(
+                options: [(0, "Off"), (1, "60 FPS"), (2, "120 FPS"), (3, "Mon")],
+                selection: Binding(get: { vm.targetMode }, set: { vm.setTargetMode($0) }),
+                compact: true
+            )
+            .fixedSize()
+
+            PushSegmentedControl(
+                options: [(0, "1080p"), (1, "2K"), (2, "4K")],
+                selection: Binding(get: { vm.upscaleMode }, set: { vm.setUpscaleMode($0) }),
+                compact: true
+            )
+            .fixedSize()
+
+            HStack(spacing: 5) {
+                PushPillToggle(label: "HUD", isOn: Binding(get: { vm.hudBoxesEnabled }, set: { vm.setHudBoxesEnabled($0) }))
+                PushPillToggle(label: "Bordes", isOn: Binding(get: { vm.showHudOutline }, set: { vm.setShowHudOutline($0) }))
+                PushPillToggle(label: "Live", isOn: Binding(get: { vm.hudLock }, set: { vm.setHudLock($0) }))
+            }
+            .fixedSize()
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 5) {
+                Circle().fill(vm.snapshot.controllerConnected ? PushTheme.accent : PushTheme.warn).frame(width: 7, height: 7)
+                Text(vm.snapshot.controllerConnected ? "Mando OK" : "Sin mando")
+                    .font(.system(size: 11.5, weight: .medium)).foregroundColor(PushTheme.text2)
+            }
+            .fixedSize()
+
+            if vm.snapshot.sourceKind == "xbox" {
+                Button(vm.powerBusy ? "…" : "Reposo Xbox") { vm.sleepSelectedConsole() }
+                    .buttonStyle(WarnButtonStyle())
+                    .disabled(vm.powerBusy)
+                    .fixedSize()
+                    .help("Apagado simple (reposo) para resetear la conexión de la consola")
+            }
+
+            Button("Stats") { vm.setShowStats(!vm.showStats) }
+                .buttonStyle(SecondaryButtonStyle())
+                .fixedSize()
+            Button("Pantalla completa") { toggleFullscreen() }
+                .buttonStyle(PrimaryButtonStyle())
+                .fixedSize()
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(Color(red: 0.055, green: 0.062, blue: 0.08).opacity(0.92))
+        .overlay(Rectangle().frame(height: 1).foregroundColor(PushTheme.stroke), alignment: .bottom)
+    }
+
+    private var statsOverlay: some View {
+        let s = vm.snapshot
+        let modeBadge: String = {
+            if vm.targetMode == 0 { return "Directo 0 ms" }
+            if s.autoPassthrough { return "Auto-Passthrough 0 ms" }
+            return s.metalGpuActive ? "Metal GPU" : "CPU"
+        }()
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text("PushFPS").font(.system(size: 12, weight: .black)).foregroundColor(PushTheme.accent)
+                Text("\(s.width)×\(s.height) → \(vm.upscaleLabel)").font(.system(size: 12, weight: .semibold, design: .monospaced)).foregroundColor(PushTheme.text1)
+                if s.sourceKind == "xbox" {
+                    Text(s.xboxHardwareDecode ? "VideoToolbox HW" : "SW")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(PushTheme.accent)
+                }
+                Text("· \(modeBadge)")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundColor(s.autoPassthrough || vm.targetMode == 0 ? PushTheme.accent : PushTheme.text2)
+            }
+            Text(String(format: "Juego: %.1f FPS  →  Salida: %.1f FPS  (Señal %.0f Hz)", s.contentFps, s.outputFps, s.transportFps))
+            Text(String(format: "Motor Metal: %.2f ms mov · %.1f ms latencia · Pantalla %d Hz", s.estimateMs, s.latencyMs, vm.screenMaxHz))
+            if s.sourceKind == "xbox" {
+                Text(String(format: "Xbox Red: %.1f ms RTT · %.1f Mbps · Decode %.1f ms · Err %llu", s.rttMs, s.videoMbps, s.decodeMs, s.decodeErrors))
+                if s.wifiBurstMs >= 42.0 {
+                    Text(String(format: "Wi-Fi macOS (AirDrop/AWDL): pulsos %.0f ms · amortiguado · desactivá AirDrop/Handoff para <20 ms", s.wifiBurstMs))
+                        .foregroundColor(PushTheme.warn)
+                }
+            }
+        }
+        .font(.system(size: 11.5, design: .monospaced))
+        .foregroundColor(PushTheme.text1)
+        .padding(10)
+        .background(Color.black.opacity(0.76))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(PushTheme.accent.opacity(0.35), lineWidth: 1))
+        .cornerRadius(8)
+    }
+
+    private func toggleFullscreen() {
+        NSApp.keyWindow?.toggleFullScreen(nil)
+    }
+}
+
+// MARK: - Reusable Styled Components
+
+struct PushSegmentedControl: View {
+    let options: [(Int, String)]
+    @Binding var selection: Int
+    var compact: Bool = false
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(options, id: \.0) { value, label in
+                let active = (selection == value)
+                Button {
+                    selection = value
+                } label: {
+                    Text(label)
+                        .font(.system(size: compact ? 11.5 : 12.5, weight: active ? .bold : .semibold))
+                        .foregroundColor(active ? PushTheme.accentDark : PushTheme.text2)
+                        .padding(.horizontal, compact ? 9 : 12)
+                        .padding(.vertical, compact ? 5 : 6)
+                        .background(active ? PushTheme.accent : Color.clear)
+                        .cornerRadius(6)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(Color.white.opacity(0.06))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(PushTheme.stroke, lineWidth: 1))
+        .cornerRadius(8)
+    }
+}
+
+struct PushPillToggle: View {
+    let label: String
+    @Binding var isOn: Bool
+
+    var body: some View {
+        Button {
+            isOn.toggle()
+        } label: {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(isOn ? PushTheme.accent : Color.white.opacity(0.25))
+                    .frame(width: 6, height: 6)
+                Text(label)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(isOn ? PushTheme.text1 : PushTheme.text3)
+            }
+            .padding(.horizontal, 8).padding(.vertical, 5)
+            .background(isOn ? PushTheme.accent.opacity(0.14) : Color.white.opacity(0.05))
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(isOn ? PushTheme.accent.opacity(0.55) : PushTheme.stroke, lineWidth: 1))
+            .cornerRadius(7)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+struct WarnButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundColor(PushTheme.warn.opacity(enabled ? 1.0 : 0.4))
+            .padding(.horizontal, 11).padding(.vertical, 6)
+            .background(PushTheme.warn.opacity(configuration.isPressed ? 0.24 : 0.14))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(PushTheme.warn.opacity(0.5), lineWidth: 1))
+            .cornerRadius(8)
+    }
+}
+
+struct SectionCard<Content: View>: View {
+    let title: String
+    let subtitle: String
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 16, weight: .bold)).foregroundColor(PushTheme.text1)
+                Text(subtitle).font(.system(size: 12)).foregroundColor(PushTheme.text3)
+            }
+            content()
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(PushTheme.card)
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(PushTheme.stroke, lineWidth: 1))
+        .cornerRadius(12)
+    }
+}
+
+struct PrimaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13, weight: .bold))
+            .foregroundColor(PushTheme.accentDark)
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .background(PushTheme.accent.opacity(enabled ? (configuration.isPressed ? 0.78 : 1.0) : 0.35))
+            .cornerRadius(8)
+    }
+}
+
+struct SecondaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12.5, weight: .semibold))
+            .foregroundColor(PushTheme.text1.opacity(enabled ? 1.0 : 0.4))
+            .padding(.horizontal, 12).padding(.vertical, 7)
+            .background(PushTheme.cardAlt.opacity(configuration.isPressed ? 0.7 : 1.0))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(PushTheme.stroke, lineWidth: 1))
+            .cornerRadius(8)
+    }
+}
+
+// MARK: - App Entry Point
+
+@main
+struct PushFPSMacApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
+
+    var body: some Scene {
+        WindowGroup("PushFPS · macOS Xbox Edition") {
+            ContentView()
+        }
+        .windowStyle(.titleBar)
+        .commands {
+            CommandGroup(after: .windowSize) {
+                Button("Pantalla completa") {
+                    NSApp.keyWindow?.toggleFullScreen(nil)
+                }
+                .keyboardShortcut("f", modifiers: [.command])
+            }
+        }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationWillTerminate(_ notification: Notification) {
+        PushFPSBridge.shared().stopAll()
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
+    }
+}

@@ -72,6 +72,8 @@ public:
     StreamingAccess streamingAccess();
     // The token the session's /connect step wants (MSAL "console transfer" token).
     std::string transferToken();
+    // "XBL3.0 x=<uhs>;<xsts>" for Xbox Live REST services (xccs.xboxlive.com console commands).
+    std::string xboxLiveAuthHeader();
 
     // Clock injection for tests (unix seconds).
     void setClock(std::function<int64_t()> clock) { clock_ = std::move(clock); }
@@ -88,6 +90,8 @@ private:
     std::string userToken_;          // user.auth.xboxlive.com
     int64_t userTokenExpiresAt_ = 0;
     std::optional<StreamingAccess> streaming_;
+    std::string xblHeader_;
+    int64_t xblHeaderExpiresAt_ = 0;
     std::function<int64_t()> clock_;
 };
 

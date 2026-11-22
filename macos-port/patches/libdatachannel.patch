@@ -1,0 +1,775 @@
+diff --git a/include/rtc/rtcpreceivingsession.hpp b/include/rtc/rtcpreceivingsession.hpp
+index 4e81fa1..a0a183c 100644
+--- a/include/rtc/rtcpreceivingsession.hpp
++++ b/include/rtc/rtcpreceivingsession.hpp
+@@ -19,6 +19,7 @@
+ 
+ #include <atomic>
+ #include <mutex>
++#include <vector>
+ 
+ #define RTP_SEQ_MOD (1<<16)
+ 
+@@ -30,6 +31,7 @@ public:
+ 	RtcpReceivingSession() = default;
+ 	virtual ~RtcpReceivingSession() = default;
+ 
++	void media(const Description::Media &desc) override;
+ 	void incoming(message_vector &messages, const message_callback &send) override;
+ 	bool requestKeyframe(const message_callback &send) override;
+ 	bool requestBitrate(unsigned int bitrate, const message_callback &send) override;
+@@ -49,6 +51,7 @@ protected:
+ 	void pushREMB(const message_callback &send, unsigned int bitrate);
+ 	void pushRR(const message_callback &send,unsigned int lastSrDelay);
+ 	void pushPLI(const message_callback &send);
++	void pushNACK(const message_callback &send, const std::vector<std::pair<uint16_t, uint16_t>> &fcis);
+ 
+ 	void initSeq(uint16_t seq);
+ 	bool updateSeq(uint16_t seq);
+@@ -70,6 +73,24 @@ protected:
+ 
+ 	std::atomic<unsigned int> mRequestedBitrate = 0;
+ 	std::mutex mSyncMutex;
++
++	struct TwccPkt {
++		uint16_t seq;
++		int64_t arrivalUs;
++	};
++	struct MissingSeq {
++		uint16_t seq;
++		int64_t firstUs;
++		int64_t lastSentUs;
++		int attempts;
++	};
++	std::mutex mFeedbackMutex;
++	std::vector<TwccPkt> mTwccBatch;
++	uint8_t mTwccFbCount = 0;
++	bool mNackInit = false;
++	uint16_t mNackHighest = 0;
++	std::vector<MissingSeq> mMissing;
++	bool mSeenPt[128] = {};
+ };
+ 
+ } // namespace rtc
+diff --git a/include/rtc/rtpdepacketizer.hpp b/include/rtc/rtpdepacketizer.hpp
+index 0d56819..98f4bc0 100644
+--- a/include/rtc/rtpdepacketizer.hpp
++++ b/include/rtc/rtpdepacketizer.hpp
+@@ -14,6 +14,7 @@
+ #include "mediahandler.hpp"
+ #include "message.hpp"
+ 
++#include <deque>
+ #include <set>
+ 
+ namespace rtc {
+@@ -51,9 +52,21 @@ protected:
+ 	virtual message_ptr reassemble(message_buffer &messages) = 0;
+ 
+ private:
++	struct PendingFrame {
++		uint32_t timestamp = 0;
++		message_buffer packets;
++		bool hasMarker = false;
++		int64_t firstArrivalUs = 0;
++		int64_t lastArrivalUs = 0;
++	};
+ 	void incoming(message_vector &messages, const message_callback &send) override;
++	void flushReady(message_vector &result, int64_t nowUs);
+ 
+ 	message_buffer mBuffer;
++	std::deque<PendingFrame> mPending;
++	bool mHasLastEmitted = false;
++	uint16_t mLastEmittedSeq = 0;
++	uint32_t mLastEmittedTimestamp = 0;
+ };
+ 
+ // Generic audio RTP depacketizer
+diff --git a/src/description.cpp b/src/description.cpp
+index 9c62e73..4d0223f 100644
+--- a/src/description.cpp
++++ b/src/description.cpp
+@@ -1053,7 +1053,7 @@ void Description::Media::removeFormat(const string &format) {
+ }
+ 
+ void Description::Media::addRtxCodec(int payloadType, int origPayloadType, unsigned int clockRate) {
+-	RtpMap rtp(std::to_string(payloadType) + " RTX/" + std::to_string(clockRate));
++	RtpMap rtp(std::to_string(payloadType) + " rtx/" + std::to_string(clockRate));
+ 	rtp.fmtps.emplace_back("apt=" + std::to_string(origPayloadType));
+ 	addRtpMap(rtp);
+ }
+@@ -1260,10 +1260,11 @@ void Description::Video::addVideoCodec(int payloadType, string codec, optional<s
+ 
+ 	RtpMap map(std::to_string(payloadType) + ' ' + codec);
+ 
++	map.addFeedback("goog-remb");
++	map.addFeedback("transport-cc");
++	map.addFeedback("ccm fir");
+ 	map.addFeedback("nack");
+ 	map.addFeedback("nack pli");
+-	// map.addFB("ccm fir");
+-	map.addFeedback("goog-remb");
+ 
+ 	if (profile)
+ 		map.fmtps.emplace_back(*profile);
+diff --git a/src/h264rtpdepacketizer.cpp b/src/h264rtpdepacketizer.cpp
+index c1d1759..7aaa329 100644
+--- a/src/h264rtpdepacketizer.cpp
++++ b/src/h264rtpdepacketizer.cpp
+@@ -48,16 +48,17 @@ message_ptr H264RtpDepacketizer::reassemble(message_buffer &buffer) {
+ 	bool continuousFragments = false;
+ 	for (const auto &packet : buffer) {
+ 		auto rtpHeader = reinterpret_cast<const rtc::RtpHeader *>(packet->data());
+-		if (rtpHeader->seqNumber() < nextSeqNumber) {
+-			// Skip
++		const int16_t seqDiff = int16_t(rtpHeader->seqNumber() - nextSeqNumber);
++		if (seqDiff < 0) {
++			// Skip duplicate or older
+ 			continue;
+ 		}
+-		if (rtpHeader->seqNumber() > nextSeqNumber) {
++		if (seqDiff > 0) {
+ 			// Missing packet(s)
+ 			continuousFragments = false;
+ 		}
+ 
+-		nextSeqNumber = rtpHeader->seqNumber() + 1;
++		nextSeqNumber = uint16_t(rtpHeader->seqNumber() + 1);
+ 
+ 		auto rtpHeaderSize = rtpHeader->getSize() + rtpHeader->getExtensionHeaderSize();
+ 		auto paddingSize = 0;
+diff --git a/src/impl/peerconnection.cpp b/src/impl/peerconnection.cpp
+index d920e91..4efef8d 100644
+--- a/src/impl/peerconnection.cpp
++++ b/src/impl/peerconnection.cpp
+@@ -667,7 +667,7 @@ void PeerConnection::dispatchMedia([[maybe_unused]] message_ptr message) {
+ 		 * forward them. Therefore, it is expected that we don't know where to forward packets. Is
+ 		 * this ideal? No! Do I know how to fix it? No!
+ 		 */
+-		// PLOG_WARNING << "Track not found for SSRC " << ssrc << ", dropping";
++		PLOG_WARNING << "Track not found for SSRC " << ssrc << ", dropping (type=" << int(message->type) << ")";
+ 		return;
+ 	}
+ #endif
+@@ -1459,6 +1459,9 @@ void PeerConnection::updateTrackSsrcCache(const Description &description) {
+ 			        for (auto ssrc : ssrcs) {
+ 				        mTracksBySsrc.insert_or_assign(ssrc, track);
+ 			        }
++			        if (auto handler = track->getMediaHandler()) {
++				        handler->mediaChain(*media);
++			        }
+ 		        },
+ 		    },
+ 		    description.media(i));
+diff --git a/src/rtcpreceivingsession.cpp b/src/rtcpreceivingsession.cpp
+index 0584180..204a308 100644
+--- a/src/rtcpreceivingsession.cpp
++++ b/src/rtcpreceivingsession.cpp
+@@ -14,9 +14,13 @@
+ 
+ #include "impl/logcounter.hpp"
+ 
++#include <algorithm>
++#include <chrono>
+ #include <cmath>
++#include <cstring>
+ #include <mutex>
+ #include <utility>
++#include <vector>
+ 
+ #ifdef _WIN32
+ #include <winsock2.h>
+@@ -39,6 +43,14 @@ RtcpReceivingSession::SyncTimestamps RtcpReceivingSession::getSyncTimestamps(){
+ 	return mSyncTimestamps;
+ }
+ 
++void RtcpReceivingSession::media(const Description::Media &desc) {
++	const auto ssrcs = desc.getSSRCs();
++	if (!ssrcs.empty() && mSsrc == 0) {
++		mSsrc = ssrcs.front();
++		PLOG_INFO << "RtcpReceivingSession initialized mSsrc=" << mSsrc << " from SDP mid=" << desc.mid();
++	}
++}
++
+ void RtcpReceivingSession::incoming(message_vector &messages, const message_callback &send) {
+ 	message_vector result;
+ 	for (auto message : messages) {
+@@ -65,9 +77,275 @@ void RtcpReceivingSession::incoming(message_vector &messages, const message_call
+ 				continue;
+ 			}
+ 
+-			mSsrc = rtp->ssrc();
++			const uint8_t pt = rtp->payloadType();
++			const bool isRtx = (pt == 103 || pt == 105 || pt == 107 || pt == 109 || pt == 113);
++			const bool isVideoMedia = (pt == 102 || pt == 104 || pt == 106 || pt == 108 || pt == 112);
++			{
++				std::lock_guard<std::mutex> lk(mFeedbackMutex);
++				if (pt < 128 && !mSeenPt[pt]) {
++					mSeenPt[pt] = true;
++					PLOG_WARNING << "[diag] first RTP packet pt=" << int(pt) << " ssrc=" << rtp->ssrc()
++					             << " size=" << message->size() << " sessionSsrc=" << mSsrc;
++				}
++			}
++
++			static const auto tEpoch = std::chrono::steady_clock::now();
++			const int64_t nowUs = std::chrono::duration_cast<std::chrono::microseconds>(
++			                          std::chrono::steady_clock::now() - tEpoch)
++			                          .count();
+ 
+-			updateSeq(rtp->seqNumber());
++			if (!isRtx) {
++				if (mSsrc == 0)
++					mSsrc = rtp->ssrc();
++				if (rtp->ssrc() == mSsrc)
++					updateSeq(rtp->seqNumber());
++			}
++
++			// RFC 4585 Generic NACK for primary video RTP stream (recover Wi-Fi packet loss via RTX)
++			if (isVideoMedia && rtp->ssrc() == mSsrc) {
++				std::vector<std::pair<uint16_t, uint16_t>> nackFcis;
++				{
++					std::lock_guard<std::mutex> lk(mFeedbackMutex);
++					const uint16_t seq = rtp->seqNumber();
++					if (!mNackInit) {
++						mNackInit = true;
++						mNackHighest = seq;
++						mMissing.clear();
++					} else {
++						const int16_t delta = int16_t(seq - mNackHighest);
++						if (delta > 0 && delta <= 40) {
++							for (int16_t d = 1; d < delta; ++d) {
++								const uint16_t miss = uint16_t(mNackHighest + d);
++								bool exists = false;
++								for (const auto &m : mMissing) {
++									if (m.seq == miss) {
++										exists = true;
++										break;
++									}
++								}
++								if (!exists)
++									mMissing.push_back({miss, nowUs, 0, 0});
++							}
++							mNackHighest = seq;
++						} else if (delta > 40 || delta < -100) {
++							mNackHighest = seq;
++							mMissing.clear();
++						} else {
++							mMissing.erase(std::remove_if(mMissing.begin(), mMissing.end(),
++							                              [seq](const MissingSeq &m) { return m.seq == seq; }),
++							               mMissing.end());
++						}
++					}
++
++					// Prune stale or exhausted NACK entries (aligned with 110 ms depacketizer window)
++					mMissing.erase(std::remove_if(mMissing.begin(), mMissing.end(),
++					                              [&](const MissingSeq &m) {
++						                              return (nowUs - m.firstUs) > 115000 || m.attempts >= 4 ||
++						                                     int16_t(mNackHighest - m.seq) > 96;
++					                              }),
++					               mMissing.end());
++
++					// Collect due NACKs (immediate on first detection, retry after 18 ms)
++					std::vector<uint16_t> due;
++					for (auto &m : mMissing) {
++						if (m.attempts == 0 || (nowUs - m.lastSentUs) >= 18000) {
++							due.push_back(m.seq);
++							m.lastSentUs = nowUs;
++							++m.attempts;
++						}
++					}
++					if (!due.empty()) {
++						// Sort due sequence numbers in wrap-safe ascending order
++						std::sort(due.begin(), due.end(),
++						          [](uint16_t a, uint16_t b) { return int16_t(b - a) > 0; });
++						size_t i = 0;
++						while (i < due.size() && nackFcis.size() < 4) {
++							const uint16_t pid = due[i++];
++							uint16_t blp = 0;
++							while (i < due.size()) {
++								const int16_t off = int16_t(due[i] - pid);
++								if (off >= 1 && off <= 16) {
++									blp |= uint16_t(1u << (off - 1));
++									++i;
++								} else {
++									break;
++								}
++							}
++							nackFcis.emplace_back(pid, blp);
++						}
++					}
++				}
++				if (!nackFcis.empty())
++					pushNACK(send, nackFcis);
++			} else if (isRtx) {
++				// Clear OSN from NACK list if this RTX packet carries a real retransmission
++				const size_t hdrSize = rtp->getSize() + rtp->getExtensionHeaderSize();
++				const size_t padSize = rtp->padding() && message->size() > hdrSize
++				                           ? size_t(std::to_integer<uint8_t>(message->back()))
++				                           : 0;
++				if (message->size() > hdrSize + padSize + 2) {
++					const uint16_t osn =
++					    uint16_t((uint16_t(std::to_integer<uint8_t>(message->at(hdrSize))) << 8) |
++					             uint16_t(std::to_integer<uint8_t>(message->at(hdrSize + 1))));
++					std::lock_guard<std::mutex> lk(mFeedbackMutex);
++					mMissing.erase(std::remove_if(mMissing.begin(), mMissing.end(),
++					                              [osn](const MissingSeq &m) { return m.seq == osn; }),
++					               mMissing.end());
++				}
++			}
++
++			if (const auto *ext = rtp->getExtensionHeader()) {
++				const size_t extLen = ext->getSize();
++				if (message->size() >= rtp->getSize() + sizeof(RtpExtensionHeader) + extLen &&
++				    ext->profileSpecificId() == 0xBEDE) {
++					const uint8_t *eb = reinterpret_cast<const uint8_t *>(ext->getBody());
++					size_t pos = 0;
++					while (pos < extLen) {
++						const uint8_t b0 = eb[pos];
++						if (b0 == 0) {
++							++pos;
++							continue;
++						}
++						const uint8_t id = b0 >> 4;
++						const size_t len = size_t(b0 & 0x0F) + 1;
++						if (id == 15 || pos + 1 + len > extLen)
++							break;
++						if (id == 3 && len == 2) {
++							const uint16_t twccSeq = uint16_t((uint16_t(eb[pos + 1]) << 8) | eb[pos + 2]);
++							const int64_t arrivalUs = nowUs;
++
++							std::vector<TwccPkt> toSend;
++							uint8_t myFbCount = 0;
++							{
++								std::lock_guard<std::mutex> lk(mFeedbackMutex);
++								if (!mTwccBatch.empty()) {
++									const int16_t span = int16_t(twccSeq - mTwccBatch.front().seq);
++									if (span < -32 || span >= 60) {
++										toSend.swap(mTwccBatch);
++										myFbCount = ++mTwccFbCount;
++									}
++								}
++								mTwccBatch.push_back({twccSeq, arrivalUs});
++								if (toSend.empty() &&
++								    (mTwccBatch.size() >= 20 ||
++								     (mTwccBatch.size() >= 1 && (arrivalUs - mTwccBatch.front().arrivalUs) >= 15000) ||
++								     int16_t(twccSeq - mTwccBatch.front().seq) >= 48)) {
++									toSend.swap(mTwccBatch);
++									myFbCount = ++mTwccFbCount;
++								}
++							}
++
++							if (!toSend.empty()) {
++								uint16_t minSeq = toSend.front().seq;
++								uint16_t maxSeq = minSeq;
++								for (const auto &p : toSend) {
++									if (int16_t(p.seq - minSeq) < 0)
++										minSeq = p.seq;
++									if (int16_t(p.seq - maxSeq) > 0)
++										maxSeq = p.seq;
++								}
++								const uint16_t statusCount = uint16_t(maxSeq - minSeq) + 1;
++								if (statusCount >= 1 && statusCount <= 64) {
++									std::vector<int64_t> times(statusCount, -1);
++									int64_t firstUs = -1;
++									for (const auto &p : toSend) {
++										const uint16_t idx = uint16_t(p.seq - minSeq);
++										if (idx < statusCount && times[idx] < 0) {
++											times[idx] = p.arrivalUs;
++											if (firstUs < 0)
++												firstUs = p.arrivalUs;
++										}
++									}
++									if (firstUs >= 0) {
++										const int64_t baseTicks = firstUs / 64000;
++										int64_t prevUs = baseTicks * 64000;
++										std::vector<uint8_t> symbols(statusCount, 0);
++										std::vector<uint8_t> deltas;
++										deltas.reserve(statusCount * 2);
++										for (uint16_t k = 0; k < statusCount; ++k) {
++											if (times[k] < 0) {
++												symbols[k] = 0;
++											} else {
++												int64_t dt = (times[k] - prevUs) / 250;
++												if (dt >= 0 && dt <= 255) {
++													symbols[k] = 1;
++													deltas.push_back(uint8_t(dt));
++													prevUs += dt * 250;
++												} else {
++													dt = std::clamp<int64_t>(dt, -32768, 32767);
++													const uint16_t d16 = uint16_t(int16_t(dt));
++													symbols[k] = 2;
++													deltas.push_back(uint8_t((d16 >> 8) & 0xFF));
++													deltas.push_back(uint8_t(d16 & 0xFF));
++													prevUs += int64_t(int16_t(d16)) * 250;
++												}
++											}
++										}
++										const size_t numChunks = (statusCount + 6) / 7;
++										const size_t unpadded = 20 + numChunks * 2 + deltas.size();
++										const size_t padBytes = (4 - (unpadded % 4)) % 4;
++										const size_t twccSize = unpadded + padBytes;
++
++										const size_t rrSize = RtcpRr::SizeWithReportBlocks(1);
++										const size_t rembSize = RtcpRemb::SizeWithSSRCs(1);
++										auto fbMsg = make_message(rrSize + twccSize + rembSize, Message::Control);
++										auto *rr = reinterpret_cast<RtcpRr *>(fbMsg->data());
++										rr->preparePacket(1, 1);
++										if (auto *rb = rr->getReportBlock(0)) {
++											rb->preparePacket(mSsrc, 0, 0, uint16_t(mGreatestSeqNo), mMaxSeq, 0,
++											                  getSyncTimestamps().ntpTimestamp, 0);
++										}
++										uint8_t *tw = reinterpret_cast<uint8_t *>(fbMsg->data() + rrSize);
++										std::memset(tw, 0, twccSize);
++										tw[0] = (padBytes > 0) ? 0xAF : 0x8F; // V=2, P=(pad>0), FMT=15
++										tw[1] = 205;                          // PT=205 (RTPFB)
++										const uint16_t lenWords = htons(uint16_t(twccSize / 4 - 1));
++										std::memcpy(tw + 2, &lenWords, 2);
++										const uint32_t sSsrc = htonl(1);
++										const uint32_t mSsrcN = htonl(mSsrc);
++										std::memcpy(tw + 4, &sSsrc, 4);
++										std::memcpy(tw + 8, &mSsrcN, 4);
++										const uint16_t baseSeqN = htons(minSeq);
++										const uint16_t statusCountN = htons(statusCount);
++										std::memcpy(tw + 12, &baseSeqN, 2);
++										std::memcpy(tw + 14, &statusCountN, 2);
++										const uint32_t ref64 = uint32_t(baseTicks & 0xFFFFFF);
++										tw[16] = uint8_t((ref64 >> 16) & 0xFF);
++										tw[17] = uint8_t((ref64 >> 8) & 0xFF);
++										tw[18] = uint8_t(ref64 & 0xFF);
++										tw[19] = myFbCount;
++										size_t wpos = 20;
++										for (size_t c = 0; c < numChunks; ++c) {
++											uint16_t chunk = 0xC000; // Status Vector Chunk, 2-bit symbols (7 per chunk)
++											for (size_t j = 0; j < 7; ++j) {
++												const size_t idx = c * 7 + j;
++												if (idx < statusCount)
++													chunk |= uint16_t(symbols[idx] & 0x03) << (12 - 2 * j);
++											}
++											tw[wpos++] = uint8_t((chunk >> 8) & 0xFF);
++											tw[wpos++] = uint8_t(chunk & 0xFF);
++										}
++										if (!deltas.empty()) {
++											std::memcpy(tw + wpos, deltas.data(), deltas.size());
++											wpos += deltas.size();
++										}
++										if (padBytes > 0)
++											tw[twccSize - 1] = uint8_t(padBytes);
++
++										auto *remb = reinterpret_cast<RtcpRemb *>(fbMsg->data() + rrSize + twccSize);
++										const unsigned int br = mRequestedBitrate.load();
++										remb->preparePacket(1, 1, br > 0 ? br : 20000000);
++										remb->setSSRC(0, mSsrc);
++										send(fbMsg);
++									}
++								}
++							}
++							break;
++						}
++						pos += 1 + len;
++					}
++				}
++			}
+ 
+ 			result.push_back(std::move(message));
+ 			break;
+@@ -87,7 +365,8 @@ void RtcpReceivingSession::incoming(message_vector &messages, const message_call
+ 					continue;
+ 				}
+ 				auto rr = reinterpret_cast<const RtcpRr *>(message->data());
+-				mSsrc = rr->senderSSRC();
++				if (mSsrc == 0)
++					mSsrc = rr->senderSSRC();
+ 				rr->log();
+ 			} else if (header->payloadType() == 200) { // SR
+ 				if (message->size() < RtcpSr::Size(0)) {
+@@ -96,7 +375,8 @@ void RtcpReceivingSession::incoming(message_vector &messages, const message_call
+ 					continue;
+ 				}
+ 				auto sr = reinterpret_cast<const RtcpSr *>(message->data());
+-				mSsrc = sr->senderSSRC();
++				if (mSsrc == 0)
++					mSsrc = sr->senderSSRC();
+ 				{
+ 					std::lock_guard lock(mSyncMutex);
+ 					mSyncTimestamps.rtpTimestamp = sr->rtpTimestamp();
+@@ -128,9 +408,16 @@ bool RtcpReceivingSession::requestBitrate(unsigned int bitrate, const message_ca
+ }
+ 
+ void RtcpReceivingSession::pushREMB(const message_callback &send, unsigned int bitrate) {
+-	auto message = make_message(RtcpRemb::SizeWithSSRCs(1), Message::Control);
+-	auto remb = reinterpret_cast<RtcpRemb *>(message->data());
+-	remb->preparePacket(mSsrc, 1, bitrate);
++	const size_t rrSize = RtcpRr::SizeWithReportBlocks(1);
++	const size_t rembSize = RtcpRemb::SizeWithSSRCs(1);
++	auto message = make_message(rrSize + rembSize, Message::Control);
++	auto *rr = reinterpret_cast<RtcpRr *>(message->data());
++	rr->preparePacket(1, 1);
++	if (auto *rb = rr->getReportBlock(0)) {
++		rb->preparePacket(mSsrc, 0, 0, uint16_t(mGreatestSeqNo), mMaxSeq, 0, getSyncTimestamps().ntpTimestamp, 0);
++	}
++	auto *remb = reinterpret_cast<RtcpRemb *>(message->data() + rrSize);
++	remb->preparePacket(1, 1, bitrate);
+ 	remb->setSSRC(0, mSsrc);
+ 	send(message);
+ }
+@@ -138,7 +425,7 @@ void RtcpReceivingSession::pushREMB(const message_callback &send, unsigned int b
+ void RtcpReceivingSession::pushRR(const message_callback &send, unsigned int lastSrDelay) {
+ 	auto message = make_message(RtcpRr::SizeWithReportBlocks(1), Message::Control);
+ 	auto rr = reinterpret_cast<RtcpRr *>(message->data());
+-	rr->preparePacket(mSsrc, 1);
++	rr->preparePacket(1, 1);
+ 
+ 	// calculate packets lost, packet expected, fraction
+ 	auto extended_max = mCycles + mMaxSeq;
+@@ -177,10 +464,64 @@ bool RtcpReceivingSession::requestKeyframe(const message_callback &send) {
+ }
+ 
+ void RtcpReceivingSession::pushPLI(const message_callback &send) {
+-	auto message = make_message(RtcpPli::Size(), Message::Control);
+-	auto *pli = reinterpret_cast<RtcpPli *>(message->data());
++	const size_t rrSize = RtcpRr::SizeWithReportBlocks(1);
++	const size_t pliSize = RtcpPli::Size();
++	const size_t firSize = RtcpFir::Size();
++	auto compound = make_message(rrSize + pliSize + firSize, Message::Control);
++	auto *rr = reinterpret_cast<RtcpRr *>(compound->data());
++	rr->preparePacket(1, 1);
++	if (auto *rb = rr->getReportBlock(0)) {
++		rb->preparePacket(mSsrc, 0, 0, uint16_t(mGreatestSeqNo), mMaxSeq, 0, getSyncTimestamps().ntpTimestamp, 0);
++	}
++	auto *pli = reinterpret_cast<RtcpPli *>(compound->data() + rrSize);
+ 	pli->preparePacket(mSsrc);
+-	send(message);
++	pli->header.setPacketSenderSSRC(1);
++	pli->header.setMediaSourceSSRC(mSsrc);
++
++	static std::atomic<uint8_t> firSeq{0};
++	auto *fir = reinterpret_cast<RtcpFir *>(compound->data() + rrSize + pliSize);
++	fir->preparePacket(mSsrc, ++firSeq);
++	fir->header.setPacketSenderSSRC(1);
++	fir->header.setMediaSourceSSRC(0);
++	send(compound);
++}
++
++void RtcpReceivingSession::pushNACK(const message_callback &send,
++                                    const std::vector<std::pair<uint16_t, uint16_t>> &fcis) {
++	if (fcis.empty() || mSsrc == 0)
++		return;
++	const size_t rrSize = RtcpRr::SizeWithReportBlocks(1);
++	const size_t nackSize = 12 + fcis.size() * 4;
++	auto compound = make_message(rrSize + nackSize, Message::Control);
++	auto *rr = reinterpret_cast<RtcpRr *>(compound->data());
++	rr->preparePacket(1, 1);
++	if (auto *rb = rr->getReportBlock(0)) {
++		rb->preparePacket(mSsrc, 0, 0, uint16_t(mGreatestSeqNo), mMaxSeq, 0,
++		                  getSyncTimestamps().ntpTimestamp, 0);
++	}
++	uint8_t *nk = reinterpret_cast<uint8_t *>(compound->data() + rrSize);
++	nk[0] = 0x81; // V=2, P=0, FMT=1 (Generic NACK)
++	nk[1] = 205;  // PT=205 (RTPFB)
++	const uint16_t lenWords = htons(uint16_t(2 + fcis.size()));
++	std::memcpy(nk + 2, &lenWords, 2);
++	const uint32_t sSsrc = htonl(1);
++	const uint32_t mSsrcN = htonl(mSsrc);
++	std::memcpy(nk + 4, &sSsrc, 4);
++	std::memcpy(nk + 8, &mSsrcN, 4);
++	size_t off = 12;
++	for (const auto &[pid, blp] : fcis) {
++		const uint16_t pidN = htons(pid);
++		const uint16_t blpN = htons(blp);
++		std::memcpy(nk + off, &pidN, 2);
++		std::memcpy(nk + off + 2, &blpN, 2);
++		off += 4;
++	}
++	static uint64_t nackCount = 0;
++	if (++nackCount <= 3 || (nackCount % 100) == 0) {
++		PLOG_WARNING << "[nack] sent #" << nackCount << " pid=" << fcis[0].first
++		             << " blp=0x" << std::hex << fcis[0].second << std::dec << " ssrc=" << mSsrc;
++	}
++	send(compound);
+ }
+ 
+ void RtcpReceivingSession::initSeq(uint16_t seq) {
+diff --git a/src/rtpdepacketizer.cpp b/src/rtpdepacketizer.cpp
+index 19c8aa2..a1ced51 100644
+--- a/src/rtpdepacketizer.cpp
++++ b/src/rtpdepacketizer.cpp
+@@ -13,6 +13,9 @@
+ 
+ #include "impl/logcounter.hpp"
+ 
++#include <chrono>
++#include <cstring>
++
+ namespace rtc {
+ 
+ RtpDepacketizer::RtpDepacketizer() : mClockRate(0) {}
+@@ -64,9 +67,72 @@ VideoRtpDepacketizer::VideoRtpDepacketizer() : RtpDepacketizer(ClockRate) {}
+ 
+ VideoRtpDepacketizer::~VideoRtpDepacketizer() {}
+ 
++void VideoRtpDepacketizer::flushReady(message_vector &result, int64_t nowUs) {
++	while (!mPending.empty()) {
++		auto &front = mPending.front();
++		if (front.packets.empty()) {
++			mPending.pop_front();
++			continue;
++		}
++		auto firstH = reinterpret_cast<const RtpHeader *>((*front.packets.begin())->data());
++		auto lastH = reinterpret_cast<const RtpHeader *>((*front.packets.rbegin())->data());
++		const uint16_t firstSeq = firstH->seqNumber();
++		const uint16_t lastSeq = lastH->seqNumber();
++		const int expectedCount = int(int16_t(lastSeq - firstSeq)) + 1;
++		const bool internalContiguous = (expectedCount == int(front.packets.size()));
++		const bool seqMatchesPrev = !mHasLastEmitted || (firstSeq == uint16_t(mLastEmittedSeq + 1));
++		bool endedByNextFrame = false;
++		if (!front.hasMarker && mPending.size() >= 2 && !mPending[1].packets.empty()) {
++			auto nextH = reinterpret_cast<const RtpHeader *>((*mPending[1].packets.begin())->data());
++			if (nextH->seqNumber() == uint16_t(lastSeq + 1))
++				endedByNextFrame = true;
++		}
++		const bool complete = (front.hasMarker || endedByNextFrame) && internalContiguous && seqMatchesPrev;
++		// NEVER chop an in-progress single frame during a Wi-Fi beacon / macOS AWDL scan pause!
++		// Only apply timeout flushing when at least one newer frame has actually arrived behind it.
++		if (!complete) {
++			if (mPending.size() <= 1)
++				break;
++			const int64_t idleUs = nowUs - front.lastArrivalUs;
++			const int64_t ageUs = nowUs - front.firstArrivalUs;
++			const bool timedOut = (mPending.size() > 10) || (idleUs >= 110000 && ageUs >= 120000);
++			if (!timedOut)
++				break;
++
++			static uint64_t gapLogCount = 0;
++			if (++gapLogCount <= 5 || (gapLogCount % 25) == 0) {
++				PLOG_WARNING << "[rtp-gap] #" << gapLogCount << " flush incomplete frame seq=" << firstSeq << ".." << lastSeq
++				             << " got=" << front.packets.size() << "/" << expectedCount
++				             << " prevSeq=" << mLastEmittedSeq << " marker=" << int(front.hasMarker)
++				             << " idleMs=" << (idleUs / 1000) << " ageMs=" << (ageUs / 1000)
++				             << " pend=" << mPending.size();
++			}
++		}
++
++		try {
++			if (auto frame = reassemble(front.packets)) {
++				if (!frame->empty())
++					result.push_back(std::move(frame));
++			}
++		} catch (const std::exception &e) {
++			PLOG_WARNING << "H264 reassemble skipped corrupt frame: " << e.what();
++		}
++		mHasLastEmitted = true;
++		mLastEmittedSeq = lastSeq;
++		mLastEmittedTimestamp = front.timestamp;
++		mPending.pop_front();
++	}
++}
++
+ void VideoRtpDepacketizer::incoming(message_vector &messages,
+                                     [[maybe_unused]] const message_callback &send) {
++	static const auto tEpoch = std::chrono::steady_clock::now();
++	const int64_t nowUs = std::chrono::duration_cast<std::chrono::microseconds>(
++	                          std::chrono::steady_clock::now() - tEpoch)
++	                          .count();
++
+ 	message_vector result;
++	bool sawMedia = false;
+ 	for (auto message : messages) {
+ 		if (message->type == Message::Control) {
+ 			result.push_back(std::move(message));
+@@ -82,26 +148,82 @@ void VideoRtpDepacketizer::incoming(message_vector &messages,
+ 		if (message->size() < header->getSize())
+ 			continue; // truncated header
+ 
+-		if (!mBuffer.empty()) {
+-			auto first = *mBuffer.begin();
+-			auto firstHeader = reinterpret_cast<const RtpHeader *>(first->data());
+-			if (firstHeader->timestamp() != header->timestamp()) {
+-				if (auto frame = reassemble(mBuffer))
+-					result.push_back(frame);
++		const uint8_t pt = header->payloadType();
++		if (pt == 103 || pt == 105 || pt == 107 || pt == 109 || pt == 113) {
++			// RFC 4588 RTX: skip pure bandwidth-probing padding packets, unwrap real retransmissions!
++			const size_t hdrSize = header->getSize() + header->getExtensionHeaderSize();
++			if (message->size() <= hdrSize)
++				continue;
++			const size_t padSize = header->padding() ? size_t(std::to_integer<uint8_t>(message->back())) : 0;
++			if (message->size() <= hdrSize + padSize + 2)
++				continue; // pure RTX padding
++
++			const uint16_t osn =
++			    uint16_t((uint16_t(std::to_integer<uint8_t>(message->at(hdrSize))) << 8) |
++			             uint16_t(std::to_integer<uint8_t>(message->at(hdrSize + 1))));
++			const size_t payloadLen = message->size() - hdrSize - padSize - 2;
++			auto unwrapped = make_message(sizeof(RtpHeader) + payloadLen, Message::Binary);
++			auto *uh = reinterpret_cast<RtpHeader *>(unwrapped->data());
++			std::memset(uh, 0, sizeof(RtpHeader));
++			uh->_first = 0x80; // V=2, P=0, X=0, CC=0
++			uh->setPayloadType(uint8_t(pt - 1));
++			uh->setMarker(header->marker() != 0);
++			uh->setSeqNumber(osn);
++			uh->setTimestamp(header->timestamp());
++			uh->setSsrc(header->ssrc());
++			std::memcpy(unwrapped->data() + sizeof(RtpHeader),
++			            message->data() + hdrSize + 2, payloadLen);
++			message = std::move(unwrapped);
++			header = reinterpret_cast<const RtpHeader *>(message->data());
++		}
+ 
+-				mBuffer.clear();
++		const uint32_t ts = header->timestamp();
++		{
++			// Drop padding-only media packets (no payload) so they never create phantom pending frames
++			const size_t hs = header->getSize() + header->getExtensionHeaderSize();
++			const size_t ps = header->padding() && message->size() > hs ? size_t(std::to_integer<uint8_t>(message->back())) : 0;
++			if (message->size() <= hs + ps) {
++				if (mHasLastEmitted && header->seqNumber() == uint16_t(mLastEmittedSeq + 1))
++					mLastEmittedSeq = header->seqNumber();
++				continue;
++			}
++		}
++		if (mHasLastEmitted) {
++			const int32_t tsDiff = int32_t(ts - mLastEmittedTimestamp);
++			if (tsDiff <= 0 && tsDiff > -450000) {
++				continue; // late packet for an already-emitted frame
+ 			}
+ 		}
+ 
+-		mBuffer.insert(std::move(message));
++		sawMedia = true;
++		// Find or insert pending frame sorted by RTP timestamp
++		PendingFrame *target = nullptr;
++		for (auto &pf : mPending) {
++			if (pf.timestamp == ts) {
++				target = &pf;
++				break;
++			}
++		}
++		if (!target) {
++			PendingFrame nf;
++			nf.timestamp = ts;
++			nf.firstArrivalUs = nowUs;
++			nf.lastArrivalUs = nowUs;
++			auto it = mPending.begin();
++			while (it != mPending.end() && int32_t(ts - it->timestamp) > 0)
++				++it;
++			target = &(*mPending.insert(it, std::move(nf)));
++		} else {
++			target->lastArrivalUs = nowUs;
++		}
+ 
+-		if (header->marker()) {
+-			if (auto frame = reassemble(mBuffer))
+-				result.push_back(std::move(frame));
++		if (header->marker())
++			target->hasMarker = true;
++		target->packets.insert(std::move(message));
++	}
+ 
+-			mBuffer.clear();
+-		}
+-	};
++	if (sawMedia && !mPending.empty())
++		flushReady(result, nowUs);
+ 
+ 	messages.swap(result);
+ }

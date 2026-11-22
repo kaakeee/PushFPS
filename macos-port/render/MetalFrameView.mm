@@ -1,0 +1,354 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#import "MetalFrameView.h"
+#import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
+
+#include "veyra/Log.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <mutex>
+
+namespace {
+
+struct FrameUniforms {
+    simd_float4 viewRect;
+    simd_float4 srcRect;
+    float phase;
+    float mode;
+    float hudMaskOn;
+    float hudBoxCount;
+    simd_float2 frameSize;
+    simd_float2 fieldGrid;
+    float blockSize;
+    float errLow;
+    float errHigh;
+    float hudFeatherPx;
+    float brightness;
+    float contrast;
+    float saturation;
+    float gamma;
+    float showHudOutline;
+    float isNv12;
+    float sharpness;
+    float pad2;
+    simd_float4 hudBoxes[4];
+};
+
+int64_t nowNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+} // namespace
+
+@implementation PushFPSMetalView {
+    id<MTLCommandQueue> _cmdQueue;
+    id<MTLRenderPipelineState> _pipeline;
+    id<MTLTexture> _blackRgba;
+    id<MTLTexture> _blackR8;
+    id<MTLTexture> _blackRg8;
+    id<MTLTexture> _zeroFlow;
+    uint64_t _lastPresentedRealId;
+
+    std::mutex _engineMutex;
+    std::shared_ptr<pushfps_mac::MetalEngineMac> _engine;
+    std::function<void()> _onRealPresented;
+
+    int _hudBoxCount;
+    simd_float4 _hudBoxes[4];
+}
+
+- (instancetype)initWithFrame:(NSRect)frameRect device:(id<MTLDevice>)device {
+    id<MTLDevice> dev = device ?: MTLCreateSystemDefaultDevice();
+    self = [super initWithFrame:frameRect device:dev];
+    if (self) {
+        _brightness = 0.0f;
+        _contrast = 1.0f;
+        _saturation = 1.0f;
+        _gammaValue = 1.0f;
+        _hudFeatherPx = 6.0f;
+        _sharpness = 0.22f;
+        _fillMode = 0;
+        _upscaleMode = 1;
+        _hudBoxCount = 0;
+
+        self.colorPixelFormat = MTLPixelFormatBGRA8Unorm;
+        self.clearColor = MTLClearColorMake(0.05, 0.055, 0.07, 1.0);
+        self.preferredFramesPerSecond = 60;
+        self.autoResizeDrawable = NO;
+        self.enableSetNeedsDisplay = NO;
+        self.paused = NO;
+        self.delegate = self;
+
+        // Triple buffering is required on macOS WindowServer with displaySyncEnabled=YES
+        // to sustain a locked 60/120 FPS (maximumDrawableCount=2 halves 60 Hz to ~28 FPS!).
+        if ([self.layer isKindOfClass:[CAMetalLayer class]]) {
+            CAMetalLayer* ml = (CAMetalLayer*)self.layer;
+            ml.maximumDrawableCount = 3;
+            ml.displaySyncEnabled = YES;
+        }
+
+        [self setupMetalPipeline];
+    }
+    return self;
+}
+
+- (void)updateDrawableResolution {
+    const CGSize b = self.bounds.size;
+    if (b.width < 16 || b.height < 16) return;
+    static const CGFloat kHeights[3] = {1080.0, 1440.0, 2160.0};
+    static const float kSharp[3] = {0.0f, 0.22f, 0.42f};
+    const int idx = std::clamp(_upscaleMode, 0, 2);
+    _sharpness = kSharp[idx];
+    const CGFloat targetH = kHeights[idx];
+    const CGFloat aspect = b.width / b.height;
+    const CGFloat w = std::clamp(std::round(targetH * aspect), 640.0, 4096.0);
+    const CGFloat h = std::clamp(std::round(targetH), 360.0, 2160.0);
+    if (std::fabs(self.drawableSize.width - w) > 1.0 || std::fabs(self.drawableSize.height - h) > 1.0) {
+        self.drawableSize = CGSizeMake(w, h);
+    }
+}
+
+- (void)setUpscaleMode:(int)upscaleMode {
+    const int clamped = std::clamp(upscaleMode, 0, 2);
+    if (_upscaleMode != clamped) {
+        _upscaleMode = clamped;
+    }
+    [self updateDrawableResolution];
+}
+
+- (void)layout {
+    [super layout];
+    [self updateDrawableResolution];
+}
+
+- (void)viewDidMoveToWindow {
+    [super viewDidMoveToWindow];
+    if ([self.layer isKindOfClass:[CAMetalLayer class]]) {
+        CAMetalLayer* ml = (CAMetalLayer*)self.layer;
+        ml.maximumDrawableCount = 3;
+        ml.displaySyncEnabled = YES;
+    }
+    [self updateDrawableResolution];
+}
+
+- (void)setupMetalPipeline {
+    id<MTLDevice> dev = self.device;
+    if (!dev) return;
+    _cmdQueue = [dev newCommandQueue];
+
+    NSError* err = nil;
+    id<MTLLibrary> lib = nil;
+    NSString* metallibPath = [[NSBundle mainBundle] pathForResource:@"PushFPS" ofType:@"metallib"];
+    if (metallibPath) {
+        lib = [dev newLibraryWithURL:[NSURL fileURLWithPath:metallibPath] error:&err];
+    }
+    if (!lib) lib = [dev newDefaultLibrary];
+    if (!lib) {
+        veyra::log::error("metal", std::string("failed to load PushFPS.metallib: ") +
+                          (err ? err.localizedDescription.UTF8String : "not found"));
+        return;
+    }
+
+    id<MTLFunction> vfn = [lib newFunctionWithName:@"pushfps_vertex"];
+    id<MTLFunction> ffn = [lib newFunctionWithName:@"pushfps_fragment"];
+    MTLRenderPipelineDescriptor* pdesc = [[MTLRenderPipelineDescriptor alloc] init];
+    pdesc.vertexFunction = vfn;
+    pdesc.fragmentFunction = ffn;
+    pdesc.colorAttachments[0].pixelFormat = self.colorPixelFormat;
+    _pipeline = [dev newRenderPipelineStateWithDescriptor:pdesc error:&err];
+    if (!_pipeline) {
+        veyra::log::error("metal", std::string("pipeline creation failed: ") +
+                          (err ? err.localizedDescription.UTF8String : "unknown"));
+    }
+
+    auto makeDummy = ^(MTLPixelFormat fmt, const void* bytes, NSUInteger bpr) {
+        MTLTextureDescriptor* td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt width:1 height:1 mipmapped:NO];
+        td.usage = MTLTextureUsageShaderRead;
+        id<MTLTexture> t = [dev newTextureWithDescriptor:td];
+        [t replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:bytes bytesPerRow:bpr];
+        return t;
+    };
+    const uint8_t z4[4] = {0, 0, 0, 255};
+    const uint8_t z1 = 0;
+    const uint8_t z2[2] = {128, 128};
+    const uint16_t zf[2] = {0, 0};
+    _blackRgba = makeDummy(MTLPixelFormatRGBA8Unorm, z4, 4);
+    _blackR8   = makeDummy(MTLPixelFormatR8Unorm, &z1, 1);
+    _blackRg8  = makeDummy(MTLPixelFormatRG8Unorm, z2, 2);
+    _zeroFlow  = makeDummy(MTLPixelFormatRG16Float, zf, 4);
+}
+
+- (void)setEngine:(std::shared_ptr<pushfps_mac::MetalEngineMac>)engine {
+    std::lock_guard lock(_engineMutex);
+    _engine = std::move(engine);
+}
+
+- (void)setOnRealFramePresented:(std::function<void()>)callback {
+    std::lock_guard lock(_engineMutex);
+    _onRealPresented = std::move(callback);
+}
+
+- (void)setHudBoxCount:(int)count box0:(simd_float4)b0 box1:(simd_float4)b1 box2:(simd_float4)b2 box3:(simd_float4)b3 {
+    std::lock_guard lock(_engineMutex);
+    _hudBoxCount = std::clamp(count, 0, 4);
+    _hudBoxes[0] = b0;
+    _hudBoxes[1] = b1;
+    _hudBoxes[2] = b2;
+    _hudBoxes[3] = b3;
+}
+
+- (void)mtkView:(MTKView*)view drawableSizeWillChange:(CGSize)size {
+    (void)view; (void)size;
+}
+
+- (void)drawInMTKView:(MTKView*)view {
+    if (!_pipeline || !_cmdQueue) return;
+
+    std::shared_ptr<pushfps_mac::MetalEngineMac> engine;
+    std::function<void()> onRealPresented;
+    int hudCount = 0;
+    simd_float4 hudBoxes[4];
+    {
+        std::lock_guard lock(_engineMutex);
+        engine = _engine;
+        onRealPresented = _onRealPresented;
+        hudCount = _hudBoxCount;
+        for (int i = 0; i < 4; ++i) hudBoxes[i] = _hudBoxes[i];
+    }
+
+    MTLRenderPassDescriptor* rpd = view.currentRenderPassDescriptor;
+    id<CAMetalDrawable> drawable = view.currentDrawable;
+    if (!rpd || !drawable) return;
+
+    id<MTLCommandBuffer> cb = [_cmdQueue commandBuffer];
+    id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rpd];
+
+    std::shared_ptr<const pushfps_mac::MetalFrame> keepA;
+    std::shared_ptr<const pushfps_mac::MetalFrame> keepB;
+    std::shared_ptr<const pushfps_mac::MetalPairFields> keepFields;
+
+    if (engine) {
+        const auto pick = engine->pick(nowNs());
+        if (pick.valid() && pick.a && pick.a->texY) {
+            keepA = pick.a;
+            keepB = pick.b ?: pick.a;
+            keepFields = pick.fields;
+
+            const bool isNv12 = pick.a->isNv12;
+            const bool interpolating = pick.generated() && keepB->texY &&
+                                       keepFields && keepFields->flowForward && keepFields->flowBackward;
+
+            id<MTLTexture> aY    = keepA->texY ?: _blackRgba;
+            id<MTLTexture> aCbCr = (isNv12 && keepA->texCbCr) ? keepA->texCbCr : _blackRg8;
+            id<MTLTexture> bY    = (keepB && keepB->texY) ? keepB->texY : aY;
+            id<MTLTexture> bCbCr = (isNv12 && keepB && keepB->texCbCr) ? keepB->texCbCr : aCbCr;
+            id<MTLTexture> tf    = (interpolating && keepFields->flowForward) ? keepFields->flowForward : _zeroFlow;
+            id<MTLTexture> tk    = (interpolating && keepFields->flowBackward) ? keepFields->flowBackward : _zeroFlow;
+            id<MTLTexture> tm    = (interpolating && keepFields->hudMask) ? keepFields->hudMask : _blackR8;
+            const bool hudOn     = (interpolating && keepFields->hudMask != nil);
+
+            const float vw = std::max(1.0f, float(view.drawableSize.width));
+            const float vh = std::max(1.0f, float(view.drawableSize.height));
+            const float fw = float(keepA->width);
+            const float fh = float(keepA->height);
+            simd_float4 viewRect = simd_make_float4(-1.0f, -1.0f, 1.0f, 1.0f);
+            simd_float4 srcRect = simd_make_float4(0.0f, 0.0f, 1.0f, 1.0f);
+            if (_fillMode == 0) {
+                const float scale = std::min(vw / fw, vh / fh);
+                const float rx = (fw * scale) / vw;
+                const float ry = (fh * scale) / vh;
+                viewRect = simd_make_float4(-rx, -ry, rx, ry);
+            } else if (_fillMode == 1) {
+                const float scale = std::max(vw / fw, vh / fh);
+                const float sw = std::clamp(vw / (fw * scale), 0.0f, 1.0f);
+                const float sh = std::clamp(vh / (fh * scale), 0.0f, 1.0f);
+                srcRect = simd_make_float4((1.0f - sw) * 0.5f, (1.0f - sh) * 0.5f, (1.0f + sw) * 0.5f, (1.0f + sh) * 0.5f);
+            }
+
+            FrameUniforms u{};
+            u.viewRect = viewRect;
+            u.srcRect = srcRect;
+            u.phase = pick.t;
+            u.mode = interpolating ? 1.0f : 0.0f;
+            u.hudMaskOn = hudOn ? 1.0f : 0.0f;
+            u.hudBoxCount = float(hudCount);
+            u.frameSize = simd_make_float2(fw, fh);
+            u.fieldGrid = interpolating
+                ? simd_make_float2(float(keepFields->blocksX), float(keepFields->blocksY))
+                : simd_make_float2(1.0f, 1.0f);
+            u.blockSize = interpolating ? float(keepFields->blockSize) : 16.0f;
+            u.errLow = 24.0f / 255.0f;
+            u.errHigh = 48.0f / 255.0f;
+            u.hudFeatherPx = _hudFeatherPx;
+            u.brightness = _brightness;
+            u.contrast = _contrast;
+            u.saturation = _saturation;
+            u.gamma = _gammaValue;
+            u.showHudOutline = _showHudOutline ? 1.0f : 0.0f;
+            u.isNv12 = isNv12 ? 1.0f : 0.0f;
+            u.sharpness = _sharpness;
+            for (int i = 0; i < 4; ++i) u.hudBoxes[i] = hudBoxes[i];
+
+            [enc setRenderPipelineState:_pipeline];
+            [enc setVertexBytes:&u length:sizeof(u) atIndex:0];
+            [enc setFragmentBytes:&u length:sizeof(u) atIndex:0];
+            [enc setFragmentTexture:aY atIndex:0];
+            [enc setFragmentTexture:aCbCr atIndex:1];
+            [enc setFragmentTexture:bY atIndex:2];
+            [enc setFragmentTexture:bCbCr atIndex:3];
+            [enc setFragmentTexture:tf atIndex:4];
+            [enc setFragmentTexture:tk atIndex:5];
+            [enc setFragmentTexture:tm atIndex:6];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+
+            if (pick.aId != _lastPresentedRealId) {
+                _lastPresentedRealId = pick.aId;
+                if (onRealPresented) onRealPresented();
+            }
+        }
+    }
+
+    [enc endEncoding];
+
+    // Keep zero-copy CVPixelBuffer IOSurfaces retained until the GPU finishes presenting this frame!
+    if (keepA || keepB || keepFields) {
+        [cb addCompletedHandler:^(id<MTLCommandBuffer>) {
+            (void)keepA;
+            (void)keepB;
+            (void)keepFields;
+        }];
+    }
+
+    [cb presentDrawable:drawable];
+    [cb commit];
+}
+
+- (BOOL)acceptsFirstResponder { return YES; }
+
+- (void)mouseDown:(NSEvent*)event {
+    [super mouseDown:event];
+    if (event.clickCount == 2 && self.onDoubleClick) {
+        self.onDoubleClick();
+    }
+}
+
+- (void)keyDown:(NSEvent*)event {
+    if (event.keyCode == 48) { // Tab
+        if (self.onToggleStats) self.onToggleStats();
+        return;
+    }
+    if (event.keyCode == 53) { // Escape
+        if (self.onEscape) self.onEscape();
+        return;
+    }
+    if (event.keyCode == 103) { // F11
+        if (self.onDoubleClick) self.onDoubleClick();
+        return;
+    }
+    [super keyDown:event];
+}
+
+@end

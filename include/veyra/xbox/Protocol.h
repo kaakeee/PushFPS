@@ -91,8 +91,28 @@ inline std::vector<uint8_t> gamepadReport(uint32_t sequence, double timeMs, cons
         detail::put16(b, at + 8, uint16_t(p.rightY));
         detail::put16(b, at + 10, p.leftTrigger);
         detail::put16(b, at + 12, p.rightTrigger);
-        detail::put32(b, at + 14, 1);
-        b[at + 18] = 0; b[at + 19] = 0; b[at + 20] = 0; b[at + 21] = 1;   // big-endian 1
+        uint32_t phys = 0;
+        if (p.buttons & BtnUp) phys |= 0x00000001u;
+        if (p.buttons & BtnDown) phys |= 0x00000002u;
+        if (p.buttons & BtnLeft) phys |= 0x00000004u;
+        if (p.buttons & BtnRight) phys |= 0x00000008u;
+        if (p.buttons & BtnMenu) phys |= 0x00000010u;
+        if (p.buttons & BtnView) phys |= 0x00000020u;
+        if (p.buttons & BtnLeftThumb) phys |= 0x00000040u;
+        if (p.buttons & BtnRightThumb) phys |= 0x00000080u;
+        if (p.buttons & BtnLeftShoulder) phys |= 0x00000100u;
+        if (p.buttons & BtnRightShoulder) phys |= 0x00000200u;
+        if (p.buttons & BtnNexus) phys |= 0x00000400u;
+        if (p.buttons & BtnA) phys |= 0x00001000u;
+        if (p.buttons & BtnB) phys |= 0x00002000u;
+        if (p.buttons & BtnX) phys |= 0x00004000u;
+        if (p.buttons & BtnY) phys |= 0x00008000u;
+        if (p.leftTrigger) phys |= 0x00010000u;
+        if (p.rightTrigger) phys |= 0x00020000u;
+        if (p.leftX != 0 || p.leftY != 0) phys |= 0x00040000u | 0x00080000u;
+        if (p.rightX != 0 || p.rightY != 0) phys |= 0x00100000u | 0x00200000u;
+        detail::put32(b, at + 14, phys);
+        detail::put32(b, at + 18, 0);
         at += 22;
     }
     return b;

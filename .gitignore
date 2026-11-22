@@ -44,3 +44,14 @@ BGM.MP3
 __pycache__/
 *.pyc
 __pycache__/
+
+# macOS port local runtime state, credentials/cookies, logs, and build outputs
+.DS_Store
+PushFPS.app/
+PushFPS.ini
+PushFPS-macos.log
+portable.txt
+/xbox/
+**/account.bin
+macos-port/.build/
+macos-port/.deps/
