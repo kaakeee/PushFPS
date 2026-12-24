@@ -66,6 +66,7 @@ int64_t nowNs() {
     id<MTLTexture> _fxOutTex;
     int _fxInW, _fxInH, _fxOutW, _fxOutH;
     BOOL _metalFXActive;
+    NSTrackingArea* _trackingArea;
 }
 
 @synthesize metalFXActive = _metalFXActive;
@@ -492,8 +493,26 @@ int64_t nowNs() {
 
 - (BOOL)acceptsFirstResponder { return YES; }
 
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (_trackingArea) {
+        [self removeTrackingArea:_trackingArea];
+    }
+    _trackingArea = [[NSTrackingArea alloc] initWithRect:NSZeroRect
+                                                 options:(NSTrackingMouseMoved | NSTrackingActiveAlways | NSTrackingInVisibleRect)
+                                                   owner:self
+                                                userInfo:nil];
+    [self addTrackingArea:_trackingArea];
+}
+
+- (void)mouseMoved:(NSEvent*)event {
+    [super mouseMoved:event];
+    if (self.onMouseActivity) self.onMouseActivity();
+}
+
 - (void)mouseDown:(NSEvent*)event {
     [super mouseDown:event];
+    if (self.onMouseActivity) self.onMouseActivity();
     if (event.clickCount == 2 && self.onDoubleClick) {
         self.onDoubleClick();
     }

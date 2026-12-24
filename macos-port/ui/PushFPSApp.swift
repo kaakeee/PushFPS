@@ -448,11 +448,13 @@ final class PushFPSViewModel: ObservableObject {
 struct MetalCanvasView: NSViewRepresentable {
     @ObservedObject var vm: PushFPSViewModel
     let onToggleFullscreen: () -> Void
+    let onMouseActivity: () -> Void
 
     func makeNSView(context: Context) -> PushFPSMetalView {
         let view = PushFPSMetalView(frame: .zero, device: MTLCreateSystemDefaultDevice())
         vm.bridge.attach(view)
         view.onDoubleClick = { onToggleFullscreen() }
+        view.onMouseActivity = { DispatchQueue.main.async { onMouseActivity() } }
         view.onToggleStats = { DispatchQueue.main.async { vm.setShowStats(!vm.showStats) } }
         view.onEscape = {
             if let win = NSApp.keyWindow, win.styleMask.contains(.fullScreen) {
@@ -474,18 +476,30 @@ struct MetalCanvasView: NSViewRepresentable {
 struct ContentView: View {
     @StateObject private var vm = PushFPSViewModel()
     @State private var showToolbar = true
+    @State private var isFullscreen = false
 
     var body: some View {
         ZStack {
-            PushTheme.bg.ignoresSafeArea()
+            (vm.snapshot.running ? Color.black : PushTheme.bg)
+                .ignoresSafeArea(.all)
             if vm.snapshot.running {
-                PlayerScreen(vm: vm, showToolbar: $showToolbar)
+                PlayerScreen(vm: vm, showToolbar: $showToolbar, isFullscreen: $isFullscreen)
+                    .ignoresSafeArea(.all)
             } else {
                 HomeScreen(vm: vm)
             }
         }
         .preferredColorScheme(.dark)
-        .frame(minWidth: 960, minHeight: 680)
+        .frame(minWidth: 860, minHeight: 540)
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { _ in
+            isFullscreen = true
+            NSApp.presentationOptions = [.fullScreen, .autoHideMenuBar, .autoHideDock]
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { _ in
+            isFullscreen = false
+            showToolbar = true
+            NSApp.presentationOptions = []
+        }
     }
 }
 
@@ -919,7 +933,7 @@ struct HomeScreen: View {
 
     private var footerView: some View {
         HStack {
-            Text("PushFPS v4.2.0 · Puerto nativo macOS (Apple Silicon Metal + VideoToolbox + libdatachannel + GameController) · GPL-3.0")
+            Text("PushFPS v4.8.0 · Puerto nativo macOS (Apple Silicon Metal + MetalFX 4K + VideoToolbox + libdatachannel) · GPL-3.0")
                 .font(.system(size: 11)).foregroundColor(PushTheme.text3)
             Spacer()
             Text(vm.bridge.isPortableMode ? "Modo portable" : "Modo estándar")
@@ -954,125 +968,228 @@ struct HomeScreen: View {
 struct PlayerScreen: View {
     @ObservedObject var vm: PushFPSViewModel
     @Binding var showToolbar: Bool
+    @Binding var isFullscreen: Bool
+    @State private var hideWorkItem: DispatchWorkItem?
 
     var body: some View {
-        ZStack {
-            MetalCanvasView(vm: vm, onToggleFullscreen: toggleFullscreen)
-                .ignoresSafeArea()
+        GeometryReader { geo in
+            ZStack(alignment: .topLeading) {
+                MetalCanvasView(
+                    vm: vm,
+                    onToggleFullscreen: toggleFullscreen,
+                    onMouseActivity: registerMouseActivity
+                )
+                .frame(width: geo.size.width, height: geo.size.height)
+                .ignoresSafeArea(.all)
 
-            // Connecting overlay while Xbox wakes up / negotiates WebRTC
-            if vm.snapshot.sourceKind == "xbox" && vm.snapshot.xboxState != 3 {
-                VStack(spacing: 14) {
-                    ProgressView().scaleEffect(1.2)
-                    Text(vm.snapshot.xboxMessage.isEmpty ? "Conectando con Xbox Series S…" : vm.snapshot.xboxMessage)
-                        .font(.system(size: 15, weight: .semibold)).foregroundColor(PushTheme.text1)
-                        .multilineTextAlignment(.center)
-                    Button("Cancelar") { vm.stopSession() }
-                        .buttonStyle(SecondaryButtonStyle())
-                }
-                .padding(24)
-                .background(PushTheme.card.opacity(0.92))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(PushTheme.stroke, lineWidth: 1))
-                .cornerRadius(14)
-            } else if vm.snapshot.sourceKind == "xbox" && vm.snapshot.noVideoWarning {
-                VStack(spacing: 12) {
-                    Text("La Xbox conectó pero no está enviando video")
-                        .font(.system(size: 15, weight: .bold)).foregroundColor(PushTheme.warn)
-                    Text("Si un juego quedó trabado o la sesión anterior se cortó, poné la Xbox en reposo (apagado simple) para reiniciar su transmisión sin apagarla del todo.")
-                        .font(.system(size: 12.5)).foregroundColor(PushTheme.text2)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 420)
-                    HStack(spacing: 10) {
-                        Button(vm.powerBusy ? "Enviando…" : "Reposo (apagado simple)") {
-                            vm.sleepSelectedConsole()
-                        }
-                        .buttonStyle(WarnButtonStyle())
-                        .disabled(vm.powerBusy)
-                        Button(vm.powerBusy ? "…" : "Reiniciar Xbox (destrabar video)") {
-                            vm.rebootSelectedConsole()
-                        }
-                        .buttonStyle(PrimaryButtonStyle())
-                        .disabled(vm.powerBusy)
-                        Button("Desconectar") { vm.stopSession() }
+                // Connecting / warning centered modal overlays
+                if vm.snapshot.sourceKind == "xbox" && vm.snapshot.xboxState != 3 {
+                    VStack(spacing: 14) {
+                        ProgressView().scaleEffect(1.2)
+                        Text(vm.snapshot.xboxMessage.isEmpty ? "Conectando con Xbox Series S…" : vm.snapshot.xboxMessage)
+                            .font(.system(size: 15, weight: .semibold)).foregroundColor(PushTheme.text1)
+                            .multilineTextAlignment(.center)
+                        Button("Cancelar") { vm.stopSession() }
                             .buttonStyle(SecondaryButtonStyle())
                     }
+                    .padding(24)
+                    .background(PushTheme.card.opacity(0.92))
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(PushTheme.stroke, lineWidth: 1))
+                    .cornerRadius(14)
+                    .frame(width: geo.size.width, height: geo.size.height)
+                } else if vm.snapshot.sourceKind == "xbox" && vm.snapshot.noVideoWarning {
+                    VStack(spacing: 12) {
+                        Text("La Xbox conectó pero no está enviando video")
+                            .font(.system(size: 15, weight: .bold)).foregroundColor(PushTheme.warn)
+                        Text("Si un juego quedó trabado o la sesión anterior se cortó, poné la Xbox en reposo (apagado simple) para reiniciar su transmisión sin apagarla del todo.")
+                            .font(.system(size: 12.5)).foregroundColor(PushTheme.text2)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 420)
+                        HStack(spacing: 10) {
+                            Button(vm.powerBusy ? "Enviando…" : "Reposo (apagado simple)") {
+                                vm.sleepSelectedConsole()
+                            }
+                            .buttonStyle(WarnButtonStyle())
+                            .disabled(vm.powerBusy)
+                            Button(vm.powerBusy ? "…" : "Reiniciar Xbox (destrabar video)") {
+                                vm.rebootSelectedConsole()
+                            }
+                            .buttonStyle(PrimaryButtonStyle())
+                            .disabled(vm.powerBusy)
+                            Button("Desconectar") { vm.stopSession() }
+                                .buttonStyle(SecondaryButtonStyle())
+                        }
+                    }
+                    .padding(22)
+                    .background(PushTheme.card.opacity(0.94))
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(PushTheme.warn.opacity(0.55), lineWidth: 1))
+                    .cornerRadius(14)
+                    .frame(width: geo.size.width, height: geo.size.height)
                 }
-                .padding(22)
-                .background(PushTheme.card.opacity(0.94))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(PushTheme.warn.opacity(0.55), lineWidth: 1))
-                .cornerRadius(14)
-            }
 
-            VStack(spacing: 0) {
-                if showToolbar {
-                    playerToolbar
-                }
-                HStack(alignment: .top) {
+                // Floating top toolbar & Stats HUD (strictly bounded to geo.size.width, auto-hiding in Fullscreen!)
+                VStack(alignment: .leading, spacing: 0) {
+                    if showToolbar {
+                        playerToolbar(maxWidth: geo.size.width)
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
                     if vm.showStats {
                         statsOverlay
+                            .frame(maxWidth: max(260, geo.size.width - 28), alignment: .leading)
+                            .padding(.horizontal, 14)
+                            .padding(.top, showToolbar ? 10 : 14)
                     }
-                    Spacer()
+                    Spacer(minLength: 0)
                 }
-                .padding(14)
-                Spacer()
+                .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
+        }
+        .ignoresSafeArea(.all)
+        .onAppear {
+            if let win = NSApp.keyWindow ?? NSApp.windows.first, win.styleMask.contains(.fullScreen) {
+                isFullscreen = true
+                NSApp.presentationOptions = [.fullScreen, .autoHideMenuBar, .autoHideDock]
+            }
+            scheduleAutoHideIfNeeded()
+        }
+        .onChange(of: isFullscreen) { _ in
+            if isFullscreen {
+                scheduleAutoHideIfNeeded()
+            } else {
+                hideWorkItem?.cancel()
+                withAnimation(.easeInOut(duration: 0.18)) { showToolbar = true }
             }
         }
     }
 
-    private var playerToolbar: some View {
-        HStack(spacing: 10) {
-            Button("← Salir") { vm.stopSession() }
-                .buttonStyle(SecondaryButtonStyle())
-                .fixedSize()
-
-            PushSegmentedControl(
-                options: [(0, "Off"), (1, "60 FPS"), (2, "120 FPS"), (3, "Mon")],
-                selection: Binding(get: { vm.targetMode }, set: { vm.setTargetMode($0) }),
-                compact: true
-            )
-            .fixedSize()
-
-            PushSegmentedControl(
-                options: [(0, "1080p"), (1, "2K"), (2, "4K")],
-                selection: Binding(get: { vm.upscaleMode }, set: { vm.setUpscaleMode($0) }),
-                compact: true
-            )
-            .fixedSize()
-
-            HStack(spacing: 5) {
-                PushPillToggle(label: "HUD", isOn: Binding(get: { vm.hudBoxesEnabled }, set: { vm.setHudBoxesEnabled($0) }))
-                PushPillToggle(label: "Bordes", isOn: Binding(get: { vm.showHudOutline }, set: { vm.setShowHudOutline($0) }))
-                PushPillToggle(label: "Live", isOn: Binding(get: { vm.hudLock }, set: { vm.setHudLock($0) }))
-            }
-            .fixedSize()
-
-            Spacer(minLength: 8)
-
-            HStack(spacing: 5) {
-                Circle().fill(vm.snapshot.controllerConnected ? PushTheme.accent : PushTheme.warn).frame(width: 7, height: 7)
-                Text(vm.snapshot.controllerConnected ? "Mando OK" : "Sin mando")
-                    .font(.system(size: 11.5, weight: .medium)).foregroundColor(PushTheme.text2)
-            }
-            .fixedSize()
-
-            if vm.snapshot.sourceKind == "xbox" {
-                Button(vm.powerBusy ? "…" : "Reposo Xbox") { vm.sleepSelectedConsole() }
-                    .buttonStyle(WarnButtonStyle())
-                    .disabled(vm.powerBusy)
-                    .fixedSize()
-                    .help("Apagado simple (reposo) para resetear la conexión de la consola")
-            }
-
-            Button("Stats") { vm.setShowStats(!vm.showStats) }
-                .buttonStyle(SecondaryButtonStyle())
-                .fixedSize()
-            Button("Pantalla completa") { toggleFullscreen() }
-                .buttonStyle(PrimaryButtonStyle())
-                .fixedSize()
+    private func registerMouseActivity() {
+        if !showToolbar {
+            withAnimation(.easeInOut(duration: 0.18)) { showToolbar = true }
         }
-        .padding(.horizontal, 12).padding(.vertical, 8)
-        .background(Color(red: 0.055, green: 0.062, blue: 0.08).opacity(0.92))
+        scheduleAutoHideIfNeeded()
+    }
+
+    private func scheduleAutoHideIfNeeded() {
+        hideWorkItem?.cancel()
+        guard isFullscreen else { return }
+        let work = DispatchWorkItem {
+            if isFullscreen {
+                withAnimation(.easeInOut(duration: 0.25)) { showToolbar = false }
+                NSCursor.setHiddenUntilMouseMoves(true)
+            }
+        }
+        hideWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: work)
+    }
+
+    private func playerToolbar(maxWidth: CGFloat) -> some View {
+        let compact = maxWidth < 1120
+        let fsTitle = isFullscreen ? (compact ? "⤡ Salir" : "Salir completa") : (compact ? "⤢ Completa" : "Pantalla completa")
+        let aspectTitle = (vm.fillMode == 1) ? "Llenar" : "16:9"
+
+        return ViewThatFits(in: .horizontal) {
+            // Single-row adaptive toolbar
+            HStack(spacing: compact ? 6 : 9) {
+                Button("← Salir") { vm.stopSession() }
+                    .buttonStyle(SecondaryButtonStyle())
+
+                PushSegmentedControl(
+                    options: compact
+                        ? [(0, "Off"), (1, "60"), (2, "120"), (3, "Mon")]
+                        : [(0, "Off"), (1, "60 FPS"), (2, "120 FPS"), (3, "Mon")],
+                    selection: Binding(get: { vm.targetMode }, set: { vm.setTargetMode($0) }),
+                    compact: true
+                )
+
+                PushSegmentedControl(
+                    options: [(0, "1080p"), (1, "2K"), (2, "4K")],
+                    selection: Binding(get: { vm.upscaleMode }, set: { vm.setUpscaleMode($0) }),
+                    compact: true
+                )
+
+                HStack(spacing: 4) {
+                    PushPillToggle(label: "HUD", isOn: Binding(get: { vm.hudBoxesEnabled }, set: { vm.setHudBoxesEnabled($0) }))
+                    if !compact {
+                        PushPillToggle(label: "Bordes", isOn: Binding(get: { vm.showHudOutline }, set: { vm.setShowHudOutline($0) }))
+                    }
+                    PushPillToggle(label: "Live", isOn: Binding(get: { vm.hudLock }, set: { vm.setHudLock($0) }))
+                }
+
+                Button(aspectTitle) {
+                    vm.setFillMode(vm.fillMode == 1 ? 0 : 1)
+                }
+                .buttonStyle(SecondaryButtonStyle())
+                .help("Alternar entre 16:9 original (ideal TV 4K) y Llenar pantalla completa sin bordes")
+
+                Spacer(minLength: 4)
+
+                HStack(spacing: 5) {
+                    Circle().fill(vm.snapshot.controllerConnected ? PushTheme.accent : PushTheme.warn).frame(width: 7, height: 7)
+                    if !compact {
+                        Text(vm.snapshot.controllerConnected ? "Mando OK" : "Sin mando")
+                            .font(.system(size: 11.5, weight: .medium)).foregroundColor(PushTheme.text2)
+                    }
+                }
+
+                if vm.snapshot.sourceKind == "xbox" {
+                    Button(vm.powerBusy ? "…" : (compact ? "Reposo" : "Reposo Xbox")) { vm.sleepSelectedConsole() }
+                        .buttonStyle(WarnButtonStyle())
+                        .disabled(vm.powerBusy)
+                        .help("Apagado simple (reposo) para resetear la conexión de la consola")
+                }
+
+                Button("Stats") { vm.setShowStats(!vm.showStats) }
+                    .buttonStyle(SecondaryButtonStyle())
+                Button(fsTitle) { toggleFullscreen() }
+                    .buttonStyle(PrimaryButtonStyle())
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .frame(width: maxWidth)
+
+            // Narrow-window 2-row fallback so controls NEVER clip at any window size
+            VStack(spacing: 6) {
+                HStack(spacing: 6) {
+                    Button("← Salir") { vm.stopSession() }.buttonStyle(SecondaryButtonStyle())
+                    PushSegmentedControl(
+                        options: [(0, "Off"), (1, "60"), (2, "120"), (3, "Mon")],
+                        selection: Binding(get: { vm.targetMode }, set: { vm.setTargetMode($0) }),
+                        compact: true
+                    )
+                    PushSegmentedControl(
+                        options: [(0, "1080p"), (1, "2K"), (2, "4K")],
+                        selection: Binding(get: { vm.upscaleMode }, set: { vm.setUpscaleMode($0) }),
+                        compact: true
+                    )
+                    Spacer(minLength: 4)
+                    Button(fsTitle) { toggleFullscreen() }.buttonStyle(PrimaryButtonStyle())
+                }
+                HStack(spacing: 6) {
+                    PushPillToggle(label: "HUD", isOn: Binding(get: { vm.hudBoxesEnabled }, set: { vm.setHudBoxesEnabled($0) }))
+                    PushPillToggle(label: "Bordes", isOn: Binding(get: { vm.showHudOutline }, set: { vm.setShowHudOutline($0) }))
+                    PushPillToggle(label: "Live", isOn: Binding(get: { vm.hudLock }, set: { vm.setHudLock($0) }))
+                    Button(aspectTitle) { vm.setFillMode(vm.fillMode == 1 ? 0 : 1) }.buttonStyle(SecondaryButtonStyle())
+                    Spacer(minLength: 4)
+                    if vm.snapshot.sourceKind == "xbox" {
+                        Button(vm.powerBusy ? "…" : "Reposo") { vm.sleepSelectedConsole() }
+                            .buttonStyle(WarnButtonStyle()).disabled(vm.powerBusy)
+                    }
+                    Button("Stats") { vm.setShowStats(!vm.showStats) }.buttonStyle(SecondaryButtonStyle())
+                }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 7)
+            .frame(width: maxWidth)
+        }
+        .background(Color(red: 0.055, green: 0.062, blue: 0.08).opacity(isFullscreen ? 0.84 : 0.92))
         .overlay(Rectangle().frame(height: 1).foregroundColor(PushTheme.stroke), alignment: .bottom)
+        .onHover { hovering in
+            if hovering {
+                hideWorkItem?.cancel()
+            } else {
+                scheduleAutoHideIfNeeded()
+            }
+        }
     }
 
     private var statsOverlay: some View {
@@ -1247,6 +1364,7 @@ struct PushFPSMacApp: App {
         WindowGroup("PushFPS · macOS Xbox Edition") {
             ContentView()
         }
+        .defaultSize(width: 1180, height: 740)
         .windowStyle(.titleBar)
         .commands {
             CommandGroup(after: .windowSize) {
@@ -1260,6 +1378,20 @@ struct PushFPSMacApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        DispatchQueue.main.async {
+            for win in NSApp.windows {
+                win.collectionBehavior.insert([.fullScreenPrimary, .fullScreenAllowsTiling])
+                if !win.styleMask.contains(.fullScreen) && win.frame.width < 1140 {
+                    var f = win.frame
+                    f.size.width = 1180
+                    f.size.height = max(f.size.height, 720)
+                    win.setFrame(f, display: true)
+                    win.center()
+                }
+            }
+        }
+    }
     func applicationWillTerminate(_ notification: Notification) {
         PushFPSBridge.shared().stopAll()
     }

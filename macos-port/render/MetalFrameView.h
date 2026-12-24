@@ -29,6 +29,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) void (^onDoubleClick)(void);
 @property (nonatomic, copy, nullable) void (^onToggleStats)(void);
 @property (nonatomic, copy, nullable) void (^onEscape)(void);
+@property (nonatomic, copy, nullable) void (^onMouseActivity)(void);
 @property (nonatomic, copy, nullable) void (^onFocusChanged)(BOOL focused);
 
 - (void)setHudBoxCount:(int)count
