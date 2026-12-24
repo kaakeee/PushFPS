@@ -126,6 +126,8 @@ final class PushFPSViewModel: ObservableObject {
     @Published var removeDuplicates: Bool
     @Published var pacingRepair: Bool
     @Published var lowLatency: Bool
+    @Published var autoSuppressAwdl: Bool
+    @Published var awdlAuthBusy: Bool = false
     @Published var quality: Int
     @Published var showStats: Bool
     @Published var gamepadEnabled: Bool
@@ -152,6 +154,7 @@ final class PushFPSViewModel: ObservableObject {
         self.removeDuplicates = b.removeDuplicates
         self.pacingRepair = b.pacingRepair
         self.lowLatency = b.lowLatency
+        self.autoSuppressAwdl = b.autoSuppressAwdl
         self.quality = Int(b.quality)
         self.showStats = b.showStats
         self.gamepadEnabled = b.gamepadEnabled
@@ -247,6 +250,26 @@ final class PushFPSViewModel: ObservableObject {
         bridge.lowLatency = v
         quality = Int(bridge.quality)
         pacingRepair = bridge.pacingRepair
+    }
+    func setAutoSuppressAwdl(_ v: Bool) {
+        autoSuppressAwdl = v
+        bridge.autoSuppressAwdl = v
+        snapshot = bridge.pollSnapshot()
+    }
+    func authorizeAutoAwdl() {
+        guard !awdlAuthBusy else { return }
+        awdlAuthBusy = true
+        bannerError = ""
+        bridge.authorizeAutoAwdl { [weak self] ok, msg in
+            guard let self else { return }
+            self.awdlAuthBusy = false
+            self.snapshot = self.bridge.pollSnapshot()
+            if ok {
+                self.bannerInfo = msg
+            } else if !msg.isEmpty {
+                self.bannerError = msg
+            }
+        }
     }
     func setQuality(_ q: Int) {
         quality = q
@@ -696,6 +719,41 @@ struct HomeScreen: View {
                                 .buttonStyle(PrimaryButtonStyle())
                                 .disabled(vm.selectedConsoleId.isEmpty || vm.powerBusy)
                         }
+
+                        Divider().background(PushTheme.stroke)
+
+                        // Automatic macOS Handoff / AirDrop (awdl0) Wi-Fi Gaming Optimizer
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text("Auto-pausar Handoff / AirDrop (awdl0) al jugar")
+                                        .font(.system(size: 13, weight: .semibold)).foregroundColor(PushTheme.text1)
+                                    if vm.snapshot.awdlAutoAuthorized {
+                                        Text("Automático activo")
+                                            .font(.system(size: 10.5, weight: .bold))
+                                            .foregroundColor(PushTheme.accentDark)
+                                            .padding(.horizontal, 7).padding(.vertical, 2)
+                                            .background(PushTheme.accent)
+                                            .cornerRadius(5)
+                                    }
+                                }
+                                Text(vm.snapshot.awdlAutoAuthorized
+                                     ? "Se apaga solo al conectar a Xbox (0 ms de pulsos Wi-Fi) y restaura Handoff/AirDrop automáticamente al salir."
+                                     : "Autorizalo 1 sola vez con Touch ID / clave de Mac (o se te pedirá la primera vez que toques Conectar) para que apague y restaure awdl0 solo siempre.")
+                                    .font(.system(size: 11.5)).foregroundColor(PushTheme.text3)
+                            }
+                            Spacer()
+                            if vm.autoSuppressAwdl && !vm.snapshot.awdlAutoAuthorized {
+                                Button(vm.awdlAuthBusy ? "Autorizando…" : "Autorizar (1 vez)") {
+                                    vm.authorizeAutoAwdl()
+                                }
+                                .buttonStyle(SecondaryButtonStyle())
+                                .disabled(vm.awdlAuthBusy)
+                            }
+                            Toggle("", isOn: Binding(get: { vm.autoSuppressAwdl }, set: { vm.setAutoSuppressAwdl($0) }))
+                                .toggleStyle(.switch)
+                                .labelsHidden()
+                        }
                     }
                 }
             }
@@ -1054,7 +1112,7 @@ struct PlayerScreen: View {
             }
             scheduleAutoHideIfNeeded()
         }
-        .onChange(of: isFullscreen) { _ in
+        .onChange(of: isFullscreen) {
             if isFullscreen {
                 scheduleAutoHideIfNeeded()
             } else {
@@ -1217,9 +1275,11 @@ struct PlayerScreen: View {
             Text(String(format: "Juego: %.1f FPS  →  Salida: %.1f FPS  (Señal %.0f Hz)", s.contentFps, s.outputFps, s.transportFps))
             Text(String(format: "Motor Metal: %.2f ms mov · %.1f ms latencia · Pantalla %d Hz", s.estimateMs, s.latencyMs, vm.screenMaxHz))
             if s.sourceKind == "xbox" {
-                Text(String(format: "Xbox Red: %.1f ms RTT · %.1f Mbps · Decode %.1f ms · Err %llu", s.rttMs, s.videoMbps, s.decodeMs, s.decodeErrors))
-                if s.wifiBurstMs >= 42.0 {
-                    Text(String(format: "Wi-Fi macOS (AirDrop/AWDL): pulsos %.0f ms · amortiguado · desactivá AirDrop/Handoff para <20 ms", s.wifiBurstMs))
+                Text(String(format: "Xbox Red: %.1f ms RTT · %.1f Mbps · Decode %.1f ms · Err %llu%@",
+                            s.rttMs, s.videoMbps, s.decodeMs, s.decodeErrors,
+                            s.awdlSuppressed ? " · AWDL Pausado (0 ms)" : ""))
+                if s.wifiBurstMs >= 42.0 && !s.awdlSuppressed {
+                    Text(String(format: "Wi-Fi macOS (AirDrop/AWDL): pulsos %.0f ms · amortiguado · autorizá Auto-pausar AWDL en Inicio", s.wifiBurstMs))
                         .foregroundColor(PushTheme.warn)
                 }
             }

@@ -7,10 +7,14 @@
 #include "../render/MetalEngineMac.h"
 #include "veyra/Log.h"
 
+#include <ifaddrs.h>
 #include <mach-o/dyld.h>
+#include <net/if.h>
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -90,6 +94,39 @@ float parseFloat(const std::map<std::string, std::string>& m, const char* key, f
     try { return std::stof(it->second); } catch (...) { return def; }
 }
 
+// Fast ~5 us C syscall check: returns true if macOS awdl0 (AirDrop/Handoff/AirPlay) has IFF_UP set.
+bool isAwdlInterfaceUp() {
+    struct ifaddrs* ifap = nullptr;
+    if (getifaddrs(&ifap) != 0 || !ifap) return false;
+    bool up = false;
+    for (struct ifaddrs* cur = ifap; cur != nullptr; cur = cur->ifa_next) {
+        if (cur->ifa_name && std::string_view(cur->ifa_name) == "awdl0") {
+            if ((cur->ifa_flags & IFF_UP) != 0) {
+                up = true;
+                break;
+            }
+        }
+    }
+    freeifaddrs(ifap);
+    return up;
+}
+
+bool checkAwdlSudoAuthorized() {
+    if (std::filesystem::exists("/private/etc/sudoers.d/pushfps_awdl")) return true;
+    return std::system("/usr/bin/sudo -n /sbin/ifconfig awdl0 >/dev/null 2>&1") == 0;
+}
+
+bool setAwdlInterfaceUpNonInteractive(bool up) {
+    const char* cmd = up
+        ? "/usr/bin/sudo -n /sbin/ifconfig awdl0 up >/dev/null 2>&1"
+        : "/usr/bin/sudo -n /sbin/ifconfig awdl0 down >/dev/null 2>&1";
+    const bool ok = (std::system(cmd) == 0);
+    if (ok) {
+        veyra::log::info("wifi-awdl", std::string("awdl0 automatically set ") + (up ? "UP (Handoff/AirDrop restored)" : "DOWN (0 ms Wi-Fi gaming mode)"));
+    }
+    return ok;
+}
+
 } // namespace
 
 @implementation PushFPSBridge {
@@ -106,6 +143,12 @@ float parseFloat(const std::map<std::string, std::string>& m, const char* key, f
     std::atomic<bool> _signInCancelled;
     int _savedQuality;
     BOOL _savedPacing;
+
+    std::atomic<bool> _awdlAuthorized;
+    std::atomic<bool> _awdlSuppressedByUs;
+    std::atomic<bool> _awdlAuthBusy;
+    bool _wasXbActive;
+    std::chrono::steady_clock::time_point _lastAwdlGuard;
 
     int _hudCount;
     simd_float4 _hudBoxes[4];
@@ -142,6 +185,12 @@ float parseFloat(const std::map<std::string, std::string>& m, const char* key, f
         _removeDuplicates = YES;
         _pacingRepair = NO;
         _lowLatency = NO;
+        _autoSuppressAwdl = YES;
+        _awdlAuthorized = checkAwdlSudoAuthorized();
+        _awdlSuppressedByUs = false;
+        _awdlAuthBusy = false;
+        _wasXbActive = false;
+        _lastAwdlGuard = std::chrono::steady_clock::now();
         _quality = 1;
         _savedQuality = 1;
         _savedPacing = NO;
@@ -183,6 +232,7 @@ float parseFloat(const std::map<std::string, std::string>& m, const char* key, f
     _removeDuplicates = parseBool(ini, "removeDuplicates", true);
     _pacingRepair = parseBool(ini, "pacingRepair", false);
     _lowLatency = parseBool(ini, "lowLatency", false);
+    _autoSuppressAwdl = parseBool(ini, "autoSuppressAwdl", true);
     _quality = std::clamp(parseInt(ini, "quality", 1), 0, 1);
     _showStats = parseBool(ini, "showStats", true);
     _gamepadEnabled = parseBool(ini, "gamepadEnabled", true);
@@ -209,6 +259,7 @@ float parseFloat(const std::map<std::string, std::string>& m, const char* key, f
     out << "removeDuplicates=" << (_removeDuplicates ? "true" : "false") << "\n";
     out << "pacingRepair=" << (_pacingRepair ? "true" : "false") << "\n";
     out << "lowLatency=" << (_lowLatency ? "true" : "false") << "\n";
+    out << "autoSuppressAwdl=" << (_autoSuppressAwdl ? "true" : "false") << "\n";
     out << "quality=" << _quality << "\n";
     out << "showStats=" << (_showStats ? "true" : "false") << "\n";
     out << "gamepadEnabled=" << (_gamepadEnabled ? "true" : "false") << "\n";
@@ -282,6 +333,16 @@ float parseFloat(const std::map<std::string, std::string>& m, const char* key, f
     }
     [self syncEngine];
     [self saveConfig];
+}
+- (void)setAutoSuppressAwdl:(BOOL)v {
+    _autoSuppressAwdl = v;
+    [self saveConfig];
+    if (!v && _awdlSuppressedByUs.exchange(false)) {
+        std::thread([] { setAwdlInterfaceUpNonInteractive(true); }).detach();
+    } else if (v && _awdlAuthorized.load() && _xbox && _xbox->streaming()) {
+        _awdlSuppressedByUs = true;
+        std::thread([] { setAwdlInterfaceUpNonInteractive(false); }).detach();
+    }
 }
 - (void)setQuality:(int)q {
     _quality = std::clamp(q, 0, 1);
@@ -430,9 +491,96 @@ float parseFloat(const std::map<std::string, std::string>& m, const char* key, f
     }).detach();
 }
 
+- (void)authorizeAutoAwdlWithCompletion:(void (^)(BOOL, NSString*))completion {
+    if (_awdlAuthBusy.exchange(true)) {
+        if (completion) completion(NO, @"Ya hay una solicitud de autorización en curso.");
+        return;
+    }
+    NSString* nsUser = NSUserName();
+    const std::string user = nsUser ? std::string(nsUser.UTF8String) : "";
+    bool validUser = !user.empty();
+    for (unsigned char c : user) {
+        if (!(std::isalnum(c) || c == '_' || c == '-' || c == '.')) {
+            validUser = false;
+            break;
+        }
+    }
+    if (!validUser) {
+        _awdlAuthBusy = false;
+        if (completion) completion(NO, @"Nombre de usuario de macOS no válido para sudoers.");
+        return;
+    }
+
+    const bool shouldDownNow = (_autoSuppressAwdl && _xbox && _xbox->streaming());
+    std::thread([self, user, shouldDownNow, completion] {
+        // Official macOS Touch ID / Administrator prompt via NSAppleScript ("with administrator privileges").
+        // Installs a strictly-scoped, visudo-validated rule allowing ONLY `/sbin/ifconfig awdl0 down` and `up`.
+        std::string sh =
+            "TMP=/private/tmp/pushfps_awdl_$$; "
+            "printf '%s ALL=(root) NOPASSWD: /sbin/ifconfig awdl0 down, /sbin/ifconfig awdl0 up\\n' '" + user + "' > \"$TMP\" && "
+            "/usr/sbin/chown root:wheel \"$TMP\" && "
+            "/bin/chmod 0440 \"$TMP\" && "
+            "/usr/sbin/visudo -cf \"$TMP\" >/dev/null && "
+            "/bin/mkdir -p /private/etc/sudoers.d && "
+            "/bin/mv -f \"$TMP\" /private/etc/sudoers.d/pushfps_awdl";
+        if (shouldDownNow) {
+            sh += " && /sbin/ifconfig awdl0 down";
+        }
+        sh += " || { /bin/rm -f \"$TMP\"; exit 1; }";
+
+        NSString* escaped = [[NSString stringWithUTF8String:sh.c_str()]
+            stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"];
+        escaped = [escaped stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""];
+        NSString* appleScriptSrc = [NSString stringWithFormat:@"do shell script \"%@\" with administrator privileges", escaped];
+
+        __block BOOL ok = NO;
+        __block NSString* errMsg = nil;
+        dispatch_sync(dispatch_get_main_queue(), ^{
+            NSDictionary* errDict = nil;
+            NSAppleScript* script = [[NSAppleScript alloc] initWithSource:appleScriptSrc];
+            NSAppleEventDescriptor* res = [script executeAndReturnError:&errDict];
+            ok = (res != nil && errDict == nil);
+            if (!ok && errDict) {
+                errMsg = errDict[NSAppleScriptErrorBriefMessage] ?: errDict[NSAppleScriptErrorMessage];
+            }
+        });
+
+        if (ok) {
+            _awdlAuthorized = true;
+            if (shouldDownNow) _awdlSuppressedByUs = true;
+            veyra::log::info("wifi-awdl", "One-time automatic awdl0 gaming mode authorized by user");
+        }
+        _awdlAuthBusy = false;
+        NSString* finalMsg = ok
+            ? @"Modo automático Wi-Fi activado. PushFPS pausará Handoff/AirDrop (awdl0) automáticamente al conectar a Xbox y lo restaurará al salir."
+            : (errMsg ?: @"Autorización cancelada.");
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (completion) completion(ok, finalMsg);
+        });
+    }).detach();
+}
+
 - (void)connectXboxServerId:(NSString*)serverId {
     if (!serverId || serverId.length == 0) return;
     _local->stop();
+    if (_autoSuppressAwdl) {
+        if (checkAwdlSudoAuthorized()) {
+            _awdlAuthorized = true;
+            _awdlSuppressedByUs = true;
+            std::thread([] { setAwdlInterfaceUpNonInteractive(false); }).detach();
+        } else {
+            const char* autoEnv = std::getenv("PUSHFPS_AUTO_CONNECT");
+            if (!autoEnv || autoEnv[0] != '1') {
+                // First interactive Xbox connect: prompt macOS Touch ID / password once so future sessions are 100% automatic!
+                [self authorizeAutoAwdlWithCompletion:^(BOOL ok, NSString*) {
+                    if (ok) {
+                        self->_awdlSuppressedByUs = true;
+                        std::thread([] { setAwdlInterfaceUpNonInteractive(false); }).detach();
+                    }
+                }];
+            }
+        }
+    }
     _xbox->startStream(std::string(serverId.UTF8String), "es-AR");
 }
 
@@ -503,6 +651,10 @@ float parseFloat(const std::map<std::string, std::string>& m, const char* key, f
     _xbox->stopStream();
     _local->stop();
     _engine->reset();
+    _wasXbActive = false;
+    if (_awdlSuppressedByUs.exchange(false)) {
+        setAwdlInterfaceUpNonInteractive(true);
+    }
 }
 
 - (PushFPSSnapshot*)pollSnapshot {
@@ -516,7 +668,24 @@ float parseFloat(const std::map<std::string, std::string>& m, const char* key, f
                            xst.state == pushfps_mac::XboxUiStats::State::Streaming);
     const bool localActive = _local->running();
 
+    // Automatic awdl0 lifecycle guard: keep awdl0 DOWN while Xbox streaming is active (if sharingd wakes it),
+    // and automatically restore awdl0 UP if the Xbox session ends on its own!
+    const bool awdlUpNow = isAwdlInterfaceUp();
+    if (xbActive && _autoSuppressAwdl && _awdlAuthorized.load()) {
+        const auto now = std::chrono::steady_clock::now();
+        if (awdlUpNow && (now - _lastAwdlGuard >= std::chrono::seconds(3))) {
+            _lastAwdlGuard = now;
+            _awdlSuppressedByUs = true;
+            std::thread([] { setAwdlInterfaceUpNonInteractive(false); }).detach();
+        }
+    } else if (_wasXbActive && !xbActive && _awdlSuppressedByUs.exchange(false)) {
+        std::thread([] { setAwdlInterfaceUpNonInteractive(true); }).detach();
+    }
+    _wasXbActive = xbActive;
+
     snap.running = (xbActive || localActive) ? YES : NO;
+    snap.awdlSuppressed = !awdlUpNow ? YES : NO;
+    snap.awdlAutoAuthorized = _awdlAuthorized.load() ? YES : NO;
     if (xbActive) snap.sourceKind = @"xbox";
     else if (localActive) snap.sourceKind = [NSString stringWithUTF8String:_local->activeKind().c_str()];
     else snap.sourceKind = @"";

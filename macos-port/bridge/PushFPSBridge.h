@@ -43,6 +43,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) BOOL autoPassthrough;
 @property (nonatomic, assign) BOOL metalGpuActive;
 @property (nonatomic, assign) BOOL metalFXActive;
+@property (nonatomic, assign) BOOL awdlSuppressed;      // YES when awdl0 is currently DOWN (0 ms Handoff/AirDrop pulses)
+@property (nonatomic, assign) BOOL awdlAutoAuthorized;  // YES when one-time sudoers rule is installed for hands-free auto toggle
 @property (nonatomic, assign) BOOL noVideoWarning;
 @property (nonatomic, assign) int outputWidth;
 @property (nonatomic, assign) int outputHeight;
@@ -72,6 +74,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) BOOL removeDuplicates;
 @property (nonatomic, assign) BOOL pacingRepair;
 @property (nonatomic, assign) BOOL lowLatency;
+@property (nonatomic, assign) BOOL autoSuppressAwdl;   // Automatically pause macOS awdl0 (Handoff/AirDrop) while streaming, restore on exit
 @property (nonatomic, assign) int quality;             // 0=Fast, 1=Fine
 @property (nonatomic, assign) BOOL showStats;
 @property (nonatomic, assign) BOOL gamepadEnabled;
@@ -105,6 +108,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)sleepXboxServerId:(NSString*)serverId completion:(void (^)(BOOL ok, NSString* message))completion;
 - (void)rebootXboxServerId:(NSString*)serverId completion:(void (^)(BOOL ok, NSString* message))completion;
 - (void)wakeXboxServerId:(NSString*)serverId completion:(void (^)(BOOL ok, NSString* message))completion;
+- (void)authorizeAutoAwdlWithCompletion:(void (^)(BOOL ok, NSString* message))completion;
 
 // Local sources
 - (void)startTestPattern:(BOOL)uneven;
