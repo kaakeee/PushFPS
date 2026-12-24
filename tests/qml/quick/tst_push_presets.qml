@@ -364,6 +364,28 @@ Item {
             compare(row.hint, qsTr("有 PushFPS 用户报告可用"))
             veyra.captureDeviceLabel = "ezcap Game Link RAW"
             compare(row.hint, qsTr("有 PushFPS 用户报告可用"))
+            // Reported on 21 November 2026: an AVerMedia Live Streamer Ultra HD (GC571), by the name Windows gives it.
+            veyra.captureDeviceLabel = "Live Streamer Ultra HD-Video"
+            compare(row.hint, qsTr("有 PushFPS 用户报告可用"))
+            // Reported on 23 November 2026 (issue 19): a FEELWORLD C4K.
+            veyra.captureDeviceLabel = "FEELWORLD C4K"
+            compare(row.hint, qsTr("有 PushFPS 用户报告可用"))
+            // Reported on 26 November 2026 (issue 32): a Monster Capture Card.
+            veyra.captureDeviceLabel = "Monster Capture Card"
+            compare(row.hint, qsTr("有 PushFPS 用户报告可用"))
+            // Reported on 27 November 2026 (issue 33): a Magewell Pro Capture HDMI 4K Plus LT, as DirectShow names it.
+            veyra.captureDeviceLabel = "00 Pro Capture HDMI 4K Plus LT"
+            compare(row.hint, qsTr("有 PushFPS 用户报告可用"))
+            // Reported on 27 November 2026 (issues 36 and 35): a UGREEN 15389 (CM629) and a Benfei card.
+            veyra.captureDeviceLabel = "UGREEN 15389"
+            compare(row.hint, qsTr("有 PushFPS 用户报告可用"))
+            // Reported on 27 November 2026 (issue 40): a UGREEN 25854.
+            veyra.captureDeviceLabel = "UGREEN 25854"
+            compare(row.hint, qsTr("有 PushFPS 用户报告可用"))
+            veyra.captureDeviceLabel = "Benfei Video Capture"
+            compare(row.hint, qsTr("有 PushFPS 用户报告可用"))
+            veyra.captureDeviceLabel = "USB Capture HDMI 4K+"
+            verify(!findChild(quick, "pushfps-card-status").visible)
             veyra.captureDeviceLabel = "AVerMedia Live Gamer Ultra-Video"
             verify(!findChild(quick, "pushfps-card-status").visible)
             veyra.captureDeviceLabel = "USB Video"

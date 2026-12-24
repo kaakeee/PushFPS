@@ -1545,3 +1545,68 @@ zh:在画面上按住左键拖动分割线：左边增强、右边原画。|Przy
 zh:全屏时画面只是被拉大到屏幕大小，所以看起来发软。开启放大后由显卡把画面放大到屏幕分辨率，更清晰，也更吃显卡；帧率掉了就关掉|Na pełnym ekranie obraz jest tylko rozciągany do rozmiaru ekranu, dlatego wygląda miękko. Po włączeniu skalowania karta graficzna powiększa go do rozdzielczości ekranu: jest ostrzejszy, ale karta ma więcej pracy. Wyłącz, jeśli liczba klatek spadnie
 zh:采集的画面比屏幕小时，全屏只是把它拉大，看起来发软。开启后由显卡把画面放大到屏幕分辨率，边缘和文字更清晰，也更吃显卡。放大方式可以在专业模式的「画质」里更换|Gdy przechwycony obraz jest mniejszy niż ekran, pełny ekran tylko go rozciąga i wygląda miękko. Po włączeniu karta graficzna skaluje go do rozdzielczości ekranu: krawędzie i tekst są ostrzejsze, ale karta ma więcej pracy. Metodę skalowania zmienisz w trybie profesjonalnym, w sekcji Jakość
 zh:把画面分成两半：一边是没有 AI 画面增强的原画，另一边是增强后的画面，方便边调边看。在专业模式的画面上或全屏时，按住鼠标左键可以拖动分割线；两侧可以交换|Dzieli obraz na dwie części: po jednej stronie oryginał bez ulepszania obrazu AI, po drugiej obraz ulepszony, żeby regulować, patrząc. Na obrazie w trybie profesjonalnym lub na pełnym ekranie przytrzymaj lewy przycisk myszy, aby przeciągnąć linię podziału; strony można zamienić
+zh:开关、风格、微调和其他画面设置现在都在「画质」页|Przełącznik, styl, dostrajanie i pozostałe ustawienia obrazu są teraz na karcie Jakość
+zh:设计|Wygląd
+zh:新版|Nowy
+zh:旧版|Klasyczny
+zh:新版把导航、预览和全部快速设置放在同一个窗口里；旧版是 4.2 及更早版本的界面。两种设计的功能完全相同|Nowy łączy nawigację, podgląd i całą szybką konfigurację w jednym oknie. Klasyczny to interfejs wersji 4.2 i wcześniejszych. Oba wyglądy mają dokładnie te same funkcje
+zh:更多外观设置|Więcej ustawień wyglądu
+zh:语言、启动方式和窗口选项在「设置」里|Język, uruchamianie i opcje okna są w Ustawieniach
+zh:打开 PushFPS 时播放约 2 秒的开场动画，单击或按任意键可跳过|Odtwarza 2-sekundowe intro przy otwieraniu PushFPS; kliknij lub naciśnij dowolny klawisz, aby pominąć
+zh:展开导航栏|Rozwiń nawigację
+zh:收起导航栏|Zwiń nawigację do ikon
+zh:显示右侧设置栏|Pokaż panel ustawień po prawej
+zh:隐藏右侧设置栏|Ukryj panel ustawień po prawej
+zh:当前补帧方式自行估算运动，不使用此选项|Ta metoda generowania klatek sama wyznacza ruch i nie korzysta z tego wyboru
+zh:连接采集卡后打开专业模式|Otwórz tryb Pro po połączeniu karty przechwytującej
+zh:关闭时留在首页，画面显示在首页中间|Wyłączone: zostajesz na stronie Start, gdzie obraz jest odtwarzany pośrodku
+zh:“连接后自动全屏”已开启：连接后总是进入专业模式并全屏|"Pełny ekran po połączeniu" jest włączony: połączenie zawsze otwiera tryb Pro na pełnym ekranie
+zh:准星保持|Utrzymanie celownika
+zh:准星静止而背后的画面在动时，补帧会把准星当成背景一起移动：它从原位消失，在两侧各出现一个较淡的重影。开启后，PushFPS 在屏幕中央找出准星，补帧前先把它从画面里取出，补帧后再原样放回。准星刚出现或其线条正在收放时，需要先静止片刻才会被识别。|Gdy celownik stoi w miejscu, a obraz za nim się porusza, generowanie klatek przesuwa celownik razem z tłem: znika on ze swojego miejsca, a po obu stronach pojawia się jego bledsza kopia. Po włączeniu PushFPS znajduje celownik na środku ekranu, wyjmuje go z obrazu przed generowaniem klatek i potem wstawia z powrotem bez zmian. Celownik, który dopiero się pojawił albo którego linie jeszcze się rozsuwają lub zsuwają, musi chwilę postać nieruchomo, zanim zostanie rozpoznany.
+zh:已关闭：画面移动时准星可能闪烁或出现重影|Wyłączone: gdy obraz się porusza, celownik może migotać lub zostawiać powidoki
+zh:已开启：准星不交给补帧，补出的每一帧里都原样放回|Włączone: celownik nie trafia do generowania klatek i jest wstawiany bez zmian do każdej wygenerowanej klatki
+zh:当前补帧方式暂不支持：可用于 NVIDIA VFG、AMD FRC 和 PushFlow|Jeszcze nie z tą metodą generowania klatek: działa z NVIDIA VFG, AMD FRC i PushFlow
+zh:正在运行：已找到准星，补出的每一帧里都原样放回|Działa: znaleziono celownik. Wraca bez zmian do każdej wygenerowanej klatki
+zh:正在运行：画面中央还没有找到准星（背后的画面动起来才会识别）|Działa: na środku obrazu nie znaleziono jeszcze celownika (jest wykrywany, gdy obraz za nim się porusza)
+zh:已开启：有画面播放并且补帧开启后开始运行|Włączone: zaczyna działać, gdy odtwarzany jest obraz z włączonym generowaniem klatek
+zh:这种补帧方式暂不支持，请换一种补帧方式|Jeszcze nie działa z tą metodą generowania klatek: wybierz inną
+zh:统计|Statystyki
+zh:返回|Wstecz
+zh:延迟|Opóźnienie
+zh:画面尺寸|Rozmiar obrazu
+zh:输出帧率|Wyjściowa liczba klatek
+zh:声音延迟|Opóźnienie dźwięku
+zh:去除的重复帧|Usunięte powtórzone klatki
+zh:镜头切换|Zmiany sceny
+zh:没赶上的运动|Ruch niegotowy na czas
+zh:这台电脑的额外等待|Dodatkowe oczekiwanie na tym komputerze
+zh:译文停留时间|Tłumaczenie pozostaje przez
+zh:原字幕结束或换成下一句后，译文继续显示这么久，方便读完；下一句的译文一出来就换上。设为 0 就和原字幕一起消失|Gdy oryginalna linia się kończy albo zaczyna się następna, tłumaczenie pozostaje przez ten czas, żeby można je było doczytać; następne tłumaczenie zastępuje je, gdy tylko jest gotowe. Przy 0 znika razem z oryginalną linią
+zh:正在停止播放…|Zatrzymywanie odtwarzania…
+zh:停止播放并测试|Zatrzymaj odtwarzanie i testuj
+zh:已测试：半精度在这块显卡上并不更快，继续使用全精度|Przetestowano: połowiczna precyzja nie jest szybsza na tej karcie graficznej, więc nadal używana jest pełna precyzja
+zh:先测试这块显卡；通过后才能开启。测试需要先停止播放|Najpierw przetestuj tę kartę graficzną; po zaliczeniu testu można to włączyć. Test wymaga wcześniejszego zatrzymania odtwarzania
+zh:FSR 的运动估算可以更省|Szacowanie ruchu dla FSR może być lżejsze
+zh:FSR 补帧前，PushFPS 先从画面里估算运动。改用更省的估算后每帧少占显卡，中低端显卡更容易跟上；物体边缘会粗一些，看起来变差就撤销|Zanim FSR wygeneruje klatkę, PushFPS szacuje ruch na podstawie obrazu. Lżejsze szacowanie mniej obciąża kartę graficzną w każdej klatce, dzięki czemu karty ze średniej i niższej półki łatwiej nadążają; krawędzie obiektów stają się nieco bardziej zgrubne. Cofnij, jeśli obraz wygląda gorzej
+zh:改用更省的运动估算|Użyj lżejszego szacowania ruchu
+zh:发给 PS5 的带宽请求，主机不保证达到。有线网络下 30 Mbps 或更高会更清晰；画面卡顿就调低|Przepustowość, o którą prosi się PS5; konsola nie gwarantuje jej osiągnięcia. W sieci przewodowej 30 Mb/s lub więcej daje ostrzejszy obraz; zmniejsz, jeśli obraz się zacina
+zh:有画面播放时开始放大|Skalowanie zacznie się, gdy będzie odtwarzany obraz
+zh:画面显示得不比原尺寸大，现在不需要放大|Obraz nie jest wyświetlany w większym rozmiarze niż własny: teraz nie ma czego skalować
+zh:这台电脑的图形接口不能运行放大：需要 Vulkan、Metal 或 OpenGL 4.3|Interfejs graficzny tego komputera nie obsługuje skalowania: wymagany jest Vulkan, Metal lub OpenGL 4.3
+zh:放大没能在这块显卡上启动，画面照常显示|Skalowanie nie uruchomiło się na tej karcie graficznej; obraz jest wyświetlany normalnie
+zh:放大到屏幕分辨率|Skaluje do rozdzielczości ekranu
+zh:0 只放大不锐化；50 为 NVIDIA 默认。一次最多放大 2 倍，更大的倍数由普通缩放补足。|0 powiększa bez wyostrzania; 50 to domyślna wartość NVIDIA. NIS powiększa do 2× w jednym przebiegu; większe współczynniki kończy zwykłe skalowanie.
+zh:帧节奏修复|Korekta rytmu klatek
+zh:实时 HUD 锁定|Blokada HUD na żywo
+zh:Linux 和 macOS 预览版：补帧、帧节奏修复和实时 HUD 锁定都是 PushFPS 自己的技术，不需要 NVIDIA、AMD 或 Intel 的组件。|Wersja zapoznawcza dla Linuksa i macOS: generowanie klatek, Korekta rytmu klatek i Blokada HUD na żywo to własne technologie PushFPS, które nie wymagają komponentów NVIDIA, AMD ani Intel.
+zh:一键打开所有不影响画质的低延迟设置：显卡只排队一帧（NVIDIA 显卡用 NVIDIA 低延迟），连接后进入全屏（绕过桌面合成，少等一次刷新），屏幕支持 G-SYNC/FreeSync 时用可变刷新同步（不撕裂、不跳帧）。补帧、AI 增强、HUD 锁定和帧节奏修复保持不变。关闭后恢复之前的设置|Włącza naraz wszystkie ustawienia niskiego opóźnienia, które nie kosztują jakości obrazu: karta graficzna kolejkuje tylko jedną klatkę (NVIDIA Low Latency na kartach NVIDIA), pełny ekran po połączeniu (omija kompozytor pulpitu, o jedno odświeżenie mniej czekania) i synchronizacja ze zmiennym odświeżaniem na ekranach G-SYNC/FreeSync (bez rozrywania i pomijanych klatek). Generowanie klatek, ulepszanie AI, blokada HUD i Korekta rytmu klatek pozostają bez zmian. Wyłączenie przywraca poprzednie ustawienia
+zh:已开启：运动估计用「快速」，帧节奏修复关闭。关闭后恢复原来的设置|Włączone: ruch jest wyznaczany szybkim sposobem, a Korekta rytmu klatek jest wyłączona. Wyłączenie przywraca poprzednie ustawienia
+zh:帧节奏修复 · 已重排 %1%|Korekta rytmu klatek · %1% przestawionych
+zh:帧节奏修复 · 等待去重测出帧率|Korekta rytmu klatek · czeka, aż usuwanie duplikatów zmierzy liczbę klatek
+zh:引擎未接受帧节奏修复，原设置保留|Silnik nie przyjął Korekty rytmu klatek; poprzednie ustawienie zostaje
+zh:黑边|Pasy
+zh:裁切|Przytnij
+zh:拉伸|Rozciągnij
+zh:裁剪和缩放|Przytnij i zmień rozmiar
+zh:宽屏填充|Wypełnienie szerokiego ekranu
+zh:氛围填充|Otoczenie

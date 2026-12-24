@@ -1,6 +1,9 @@
 #include "veyra/source/RemotePlaySessionSource.h"
 #include "veyra/Log.h"
 #include "veyra/remoteplay/StreamRecovery.h"
+#include "veyra/remoteplay/PushRetryWait.h"
+#include "veyra/engine/MicrophoneCapture.h"
+#include <array>
 #include <cmath>
 #include <format>
 #include <algorithm>
@@ -8,8 +11,25 @@ extern "C" {
 #include <libavutil/frame.h>
 }
 namespace veyra::source {
+namespace {
+// PushFPS voice chat: the shared microphone (48 kHz float stereo, after the streaming mixer's filters) cut
+// into the 10 ms 16-bit blocks Chiaki's Opus encoder takes. Runs on the microphone thread.
+struct ConsoleMicrophone final : engine::MicrophoneSink {
+    explicit ConsoleMicrophone(RemotePlaySource& s):source(s){}
+    void microphonePcm(const float* stereo,size_t frames,int64_t) override {
+        for(size_t i=0;i<frames*2;++i){
+            block[fill++]=static_cast<std::int16_t>(std::lrint(std::clamp(stereo[i],-1.0f,1.0f)*32767.0f));
+            if(fill==block.size()){source.submitMicrophone(block.data());fill=0;}
+        }
+    }
+    RemotePlaySource& source;
+    std::array<std::int16_t,960> block{};
+    size_t fill=0;
+};
+}
 bool RemotePlaySessionSource::connect(RemotePlayConnectDesc desc) {
     close();
+    microphoneMuted_.store(false); microphoneLive_.store(false);   // a new session starts unmuted (PushFPS voice chat)
     { std::lock_guard lock(mutex_); initialized_=started_=failed_=false; skipped_=publishedSequence_=0; recovery_={}; rates_={}; feedback_={}; controllers_.clear(); controllers_.resetStats(); snapshot_={}; }
     owner_=std::jthread([this, request=std::move(desc)](std::stop_token stop) mutable { run(stop,std::move(request)); });
     std::unique_lock lock(mutex_);
@@ -31,13 +51,19 @@ void RemotePlaySessionSource::run(std::stop_token stop, RemotePlayConnectDesc de
     // RP_IN_USE needs its own, much longer backoff: the console keeps the old
     // session slot for roughly twenty seconds after it ends.
     bool retryWasRpInUse=false;
+    // PushFPS: a stream that was playing and broke off (remoteplay/PushRetryWait.h): the console is still
+    // letting that session go, and a retry within ~20 s is refused with error 2004.
+    bool retryAfterLive=false;
     uint64_t receivedBase=0,droppedBase=0;
     {std::lock_guard lock(mutex_);receivedBase=rates_.received;droppedBase=rates_.ingressDropped;}
     std::jthread feeder;
     std::jthread monitor;
+    // PushFPS voice chat: attached once the console is connected, detached before the source closes.
+    std::shared_ptr<ConsoleMicrophone> microphone;
+    bool microphoneTried=false,microphoneOn=false;
     try {
         const bool ok=source.connect(desc);
-        if(!ok){retryWasRpInUse=source.nativeSnapshot().startupRetryAllowed;retry=recovery.poll(milliseconds(),false,true)==remoteplay::StreamRecovery::Action::Reconnect;}
+        if(!ok){retryWasRpInUse=source.nativeSnapshot().startupRetryAllowed;retryAfterLive=false;retry=recovery.poll(milliseconds(),false,true)==remoteplay::StreamRecovery::Action::Reconnect;}
         {std::lock_guard lock(mutex_);publishedInfo_=source.info();if(!initialized_)started_=ok;failed_=!ok&&!retry;initialized_=true;telemetryInbox_=source.telemetryInbox();
             if(failed_)recovery_.message=desc.controlOnly?L"PS5 手柄控制连接失败，请检查主机及网络；已保存的配对无需重输。":L"PS5 串流连接失败，请检查主机及网络；已保存的配对无需重输。";}
         ready_.notify_all();
@@ -85,7 +111,7 @@ void RemotePlaySessionSource::run(std::stop_token stop, RemotePlayConnectDesc de
                 } else {
                     // Keyframe actions are ignored: there is no decoder to repair.
                     const auto action=recovery.poll(milliseconds(),snapshot.state==remoteplay::SessionState::LoginPinRequired,snapshot.state==remoteplay::SessionState::Failed,native.automaticRetryAllowed,native.startupRetryAllowed);
-                    if(action==remoteplay::StreamRecovery::Action::Reconnect){retryWasRpInUse=native.startupRetryAllowed;retry=true;break;}
+                    if(action==remoteplay::StreamRecovery::Action::Reconnect){retryWasRpInUse=native.startupRetryAllowed;retryAfterLive=native.connected;retry=true;break;}
                     if(action==remoteplay::StreamRecovery::Action::Fail){
                         log::error("remoteplay-recovery",std::format("controller-only recovery stopped attempts={} quitReason={} error={}",recovery.reconnects(),native.lastQuitReason,snapshot.errorCode));
                         std::lock_guard lock(mutex_);failed_=true;recovery_.active=false;
@@ -120,6 +146,7 @@ void RemotePlaySessionSource::run(std::stop_token stop, RemotePlayConnectDesc de
             });
             WAVEFORMATEX format{}; format.wFormatTag=WAVE_FORMAT_IEEE_FLOAT;format.nChannels=2;
             format.nSamplesPerSec=48000;format.wBitsPerSample=32;format.nBlockAlign=8;format.nAvgBytesPerSec=384000;
+            audio_.setMeasuredVideoDelay(true); // PushFPS 4.5.3: our PTS are estimates; sync on the measured delay
             if(audio_.configure(format)&&audio_.start()) {
                 // Separate from both decoder and GPU owners. Source is closed
                 // only after this reader and the WASAPI owner have joined.
@@ -171,11 +198,28 @@ void RemotePlaySessionSource::run(std::stop_token stop, RemotePlayConnectDesc de
                         "attempt={} connected={} videoCallbacks={} audioCallbacks={} callbackRejected={} "
                         "packetWindowReceived={} packetWindowLost={} upstreamWarnings={} upstreamErrors={} "
                         "transportErrors={} assemblyErrors={} quitReason={} apiError={} "
-                        "queueRecoveries={} queueHighWater={} queueDropped={} waitingIdr={} (upstream resetting packet window; not cumulative UDP)",
+                        "queueRecoveries={} queueHighWater={} queueDropped={} waitingIdr={} displayBlocked={} displayBlockedEvents={} (upstream resetting packet window; not cumulative UDP)",
                         recovery.reconnects(),native.connected,native.videoCallbacks,native.audioCallbacks,native.callbackRejected,
                         native.packetReceived,native.packetLost,native.warnings,native.errors,native.transportErrors,
                         native.assemblyErrors,native.lastQuitReason,native.lastApiError,
-                        snapshot.video.recoveries,snapshot.video.highWaterDepth,snapshot.video.dropped,snapshot.video.waitingForIdr));}
+                        snapshot.video.recoveries,snapshot.video.highWaterDepth,snapshot.video.dropped,snapshot.video.waitingForIdr,
+                        native.displayBlocked,native.displayBlockedEvents));}
+                // PushFPS voice chat. `native` is read once a second: soon enough to open the microphone.
+                if(desc.microphone&&!desc.controlOnly&&desc.attachMicrophone&&desc.detachMicrophone&&!microphoneTried&&native.connected){
+                    microphoneTried=true;
+                    const bool muted=microphoneMuted_.load();
+                    const auto r=source.setMicrophone(!muted);
+                    if(r.ok){microphone=std::make_shared<ConsoleMicrophone>(source);desc.attachMicrophone(microphone);microphoneOn=!muted;}
+                    microphoneLive_.store(r.ok&&microphoneOn);
+                    log::info("remoteplay-microphone",std::format("{} ok={} code={} live={}",r.operation,r.ok,r.code,r.ok&&microphoneOn));
+                }
+                // Every pass, not once a second: a mute takes effect at once.
+                if(microphone&&microphoneOn==microphoneMuted_.load()){
+                    microphoneOn=!microphoneOn;
+                    const auto r=source.setMicrophone(microphoneOn);
+                    microphoneLive_.store(microphoneOn&&r.ok);
+                    log::info("remoteplay-microphone",std::format("{} live={} ok={} code={}",r.operation,microphoneOn,r.ok,r.code));
+                }
                 {std::lock_guard lock(mutex_);snapshot_=snapshot;feedback_.merge(std::move(feedback));
                     rates_.received=receivedBase+snapshot.video.accessUnits;rates_.ingressDropped=droppedBase+snapshot.video.dropped;
                     const double elapsed=std::chrono::duration<double>(now-rateStart).count();
@@ -207,8 +251,9 @@ void RemotePlaySessionSource::run(std::stop_token stop, RemotePlayConnectDesc de
                     const auto action=recovery.poll(milliseconds(),snapshot.state==remoteplay::SessionState::LoginPinRequired,result==SourceReadStatus::Error,native.automaticRetryAllowed,native.startupRetryAllowed);
                     if(action==remoteplay::StreamRecovery::Action::Keyframe){
                         source.recoverVideo();log::warn("remoteplay-recovery",std::format("request keyframe; received={} decoded={} videoCallbacks={} rejected={} packetReceived={} packetLost={}",snapshot.video.accessUnits,snapshot.decodedFrames,native.videoCallbacks,native.callbackRejected,native.packetReceived,native.packetLost));
-                        std::lock_guard lock(mutex_);recovery_.active=true;recovery_.message=L"画面中断，正在请求关键帧恢复…";
-                    }else if(action==remoteplay::StreamRecovery::Action::Reconnect){retryWasRpInUse=native.startupRetryAllowed;retry=true;break;}
+                        // The console says why no picture comes: it shows something it does not stream.
+                        std::lock_guard lock(mutex_);recovery_.active=true;recovery_.message=native.displayBlocked?L"PS5 正在显示不允许串流的内容（例如影视应用或受保护的画面），返回游戏后画面会恢复。":L"画面中断，正在请求关键帧恢复…";
+                    }else if(action==remoteplay::StreamRecovery::Action::Reconnect){retryWasRpInUse=native.startupRetryAllowed;retryAfterLive=!firstFrame||native.connected;retry=true;break;}
                     else if(action==remoteplay::StreamRecovery::Action::Fail){
                         log::error("remoteplay-recovery",std::format("recovery stopped attempts={} quitReason={} error={}",recovery.reconnects(),native.lastQuitReason,snapshot.errorCode));
                         std::lock_guard lock(mutex_);failed_=true;recovery_.active=false;
@@ -229,6 +274,8 @@ void RemotePlaySessionSource::run(std::stop_token stop, RemotePlayConnectDesc de
         std::lock_guard lock(mutex_);
         recovery_={true,recovery.episodeRetries(),retryWasRpInUse
             ?std::format(L"PS5 正在释放上一个串流会话，等待后自动重试（{}/3）…",recovery.episodeRetries())
+            :retryAfterLive?std::format(L"串流中断。PS5 需要先释放上一个会话，{} 秒后重新连接（{}/3）…",
+                remoteplay::retryWaitSeconds(remoteplay::RetryKind::AfterLive,recovery.episodeRetries()),recovery.episodeRetries())
             :desc.controlOnly?std::format(L"PS5 手柄控制中断，正在重新连接（{}/3）…",recovery.episodeRetries())
             :std::format(L"串流中断，正在重新连接（{}/3）…",recovery.episodeRetries())};
         latest_.reset();controllers_.clear();feedback_={};
@@ -236,6 +283,9 @@ void RemotePlaySessionSource::run(std::stop_token stop, RemotePlayConnectDesc de
     log::info("remoteplay-recovery",std::format("teardown begin attempt={} retry={} cancelled={}",recovery.reconnects(),retry,stop.stop_requested()));
     if(monitor.joinable()){monitor.request_stop();monitor.join();}
     if(feeder.joinable()){feeder.request_stop();feeder.join();}
+    // Synchronous: no microphone block reaches the backend after this returns (MicrophoneCapture.cpp).
+    microphoneLive_.store(false);
+    if(microphone){desc.detachMicrophone(microphone.get());microphone.reset();}
     audio_.stop();
     source.close();
     log::info("remoteplay-recovery",std::format("teardown complete attempt={}",recovery.reconnects()));
@@ -246,7 +296,9 @@ void RemotePlaySessionSource::run(std::stop_token stop, RemotePlayConnectDesc de
     // refusal gets 10/20/40 s instead of the generic 1/2/4 s: the short budget
     // spent all three retries inside that window (field log 2026-09-17: three
     // refusals in 11 s, while a 25 s wait reconnected fine).
-    const unsigned backoffSeconds=retryWasRpInUse?(10u<<(recovery.episodeRetries()-1)):(1u<<(recovery.episodeRetries()-1));
+    const auto retryKindNow=remoteplay::retryKind(retryWasRpInUse,retryAfterLive);
+    const unsigned backoffSeconds=remoteplay::retryWaitSeconds(retryKindNow,recovery.episodeRetries());
+    if(retryKindNow==remoteplay::RetryKind::AfterLive)log::warn("remoteplay-recovery",std::format("live session ended; waiting {}s for the PS5 to release it before retry {}/3",backoffSeconds,recovery.episodeRetries()));
     if(retryWasRpInUse)log::warn("remoteplay-recovery",std::format("PS5 still holds the previous session; waiting {}s before retry {}/3",backoffSeconds,recovery.episodeRetries()));
     for(unsigned i=0;i<backoffSeconds*20&&!stop.stop_requested();++i)std::this_thread::sleep_for(std::chrono::milliseconds(50));
     if(stop.stop_requested())break;

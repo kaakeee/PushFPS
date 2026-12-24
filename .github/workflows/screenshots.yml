@@ -271,7 +271,64 @@ jobs:
             # (the Picture section in the Quality tab, the rest in the Frame Gen tab).
             @{ name = '134-upscale-row'; args = @('--page', 'home', '--lang', 'en', '--scroll-to', 'pushfps-upscale-row') },
             @{ name = '135-pro-quality-picture'; args = @('--page', 'pro', '--tab', 'quality', '--lang', 'en') },
-            @{ name = '136-pro-frame-gen-rest'; args = @('--page', 'pro', '--tab', 'fg', '--lang', 'en') }
+            @{ name = '136-pro-frame-gen-rest'; args = @('--page', 'pro', '--tab', 'fg', '--lang', 'en') },
+            # The redesign (after 4.2.1): the new design is the default; Legacy is --pref pushDesign=legacy.
+            @{ name = '140-design-home'; size = '1600x900'; args = @('--page', 'home', '--lang', 'en') },
+            @{ name = '141-design-home-light'; size = '1600x900'; args = @('--page', 'home', '--lang', 'en', '--theme', 'light') },
+            @{ name = '142-design-home-playing'; sender = $true; size = '1600x900'; args = @('frameinput:default', '--page', 'home', '--tab', 'home-preview', '--lang', 'en') },
+            @{ name = '143-design-pro'; size = '1600x900'; args = @('--page', 'pro', '--lang', 'en') },
+            @{ name = '144-design-pro-playing'; sender = $true; size = '1600x900'; args = @('frameinput:default', '--page', 'pro', '--lang', 'en') },
+            @{ name = '145-design-studio'; size = '1600x900'; args = @('--page', 'live', '--lang', 'en') },
+            @{ name = '146-design-watch'; size = '1600x900'; args = @('--page', 'watch', '--lang', 'en') },
+            @{ name = '147-design-export'; size = '1600x900'; args = @('--page', 'exp', '--lang', 'en') },
+            @{ name = '148-design-settings'; size = '1600x900'; args = @('--page', 'set', '--tab', 'look', '--lang', 'en') },
+            @{ name = '149-design-appearance'; size = '1600x900'; args = @('--page', 'home', '--dialog', 'appearance', '--lang', 'en') },
+            @{ name = '150-design-home-1280'; size = '1280x720'; args = @('--page', 'home', '--lang', 'en') },
+            @{ name = '151-design-home-narrow'; size = '860x720'; args = @('--page', 'home', '--lang', 'en') },
+            @{ name = '152-design-intro'; size = '1600x900'; args = @('--page', 'home', '--intro-at', '1250') },
+            @{ name = '153-design-home-black'; size = '1600x900'; args = @('--page', 'home', '--lang', 'en', '--theme', 'black') },
+            @{ name = '154-design-legacy-home'; size = '1600x900'; args = @('--page', 'home', '--lang', 'en', '--pref', 'pushDesign=legacy') },
+            @{ name = '155-design-legacy-pro'; size = '1600x900'; args = @('--page', 'pro', '--lang', 'en', '--pref', 'pushDesign=legacy') },
+            @{ name = '156-design-home-de'; size = '1280x720'; args = @('--page', 'home', '--lang', 'de') },
+            @{ name = '157-design-home-ko'; size = '1600x900'; args = @('--page', 'home', '--lang', 'ko') },
+            @{ name = '158-design-pro-quality'; size = '1600x900'; args = @('--page', 'pro', '--tab', 'quality', '--lang', 'en') },
+            @{ name = '159-design-legacy-appearance'; size = '1600x900'; args = @('--page', 'home', '--dialog', 'appearance', '--lang', 'en', '--pref', 'pushDesign=legacy') },
+            # 4.3.1: the sides folded with the title bar's buttons, Professional mode's categories folded, and
+            # the row for landing in Professional mode when a capture card connects.
+            @{ name = '160-sides-home-hidden'; size = '1600x900'; args = @('--page', 'home', '--lang', 'en', '--pref', 'pushSideCollapsed=true') },
+            @{ name = '161-sides-nav-folded'; size = '1600x900'; args = @('--page', 'home', '--lang', 'en', '--pref', 'pushNavCollapsed=true') },
+            @{ name = '162-pro-categories-folded'; size = '1600x900'; args = @('--page', 'pro', '--lang', 'en', '--pref', 'pushProFolded=quality,fg,audio') },
+            @{ name = '163-pro-side-hidden'; size = '1600x900'; args = @('--page', 'pro', '--lang', 'en', '--pref', 'pushSideCollapsed=true') },
+            @{ name = '164-home-connecting'; size = '1600x900'; args = @('--page', 'home', '--lang', 'en', '--scroll-to', 'pushfps-connect-pro-row') },
+            @{ name = '165-crosshair-hold'; size = '1600x900'; args = @('--page', 'home', '--lang', 'en', '--scroll-to', 'pushfps-crosshair-row') },
+            @{ name = '166-crosshair-hold-on'; size = '1600x900'; args = @('--page', 'home', '--lang', 'en', '--scroll-to', 'pushfps-crosshair-row', '--pref', 'pushCrosshairHold=true') },
+            @{ name = '167-crosshair-hold-legacy'; args = @('--page', 'home', '--lang', 'en', '--scroll-to', 'pushfps-crosshair-row', '--pref', 'pushDesign=legacy', '--pref', 'pushSunset=false') },
+            @{ name = '168-crosshair-hold-pro'; size = '1600x900'; args = @('--page', 'pro', '--lang', 'en', '--scroll-to', 'list-fg-crosshair-row', '--pref', 'pushCrosshairHold=true') },
+            # The README's and the website's pictures (assets/screenshots/<name>.png, website/assets/shots): the
+            # new design in English, 1440 x 900 as they always were. On the home page the three sections whose
+            # rows read "Requires an NVIDIA RTX GPU" on this runner (it has no graphics card) are folded: that
+            # line is the runner's, not what a reader's PC says.
+            @{ name = 'R-00-warmup'; size = '1440x900'; args = @('--page', 'home', '--lang', 'en') },
+            @{ name = 'R-home'; size = '1440x900'; args = @('--page', 'home', '--lang', 'en', '--pref', 'pushQuickFolded=fg,picture,hud') },
+            @{ name = 'R-appearance-light'; size = '1440x900'; args = @('--page', 'home', '--lang', 'en', '--theme', 'light', '--pref', 'pushQuickFolded=fg,picture,hud') },
+            @{ name = 'R-appearance-black'; size = '1440x900'; args = @('--page', 'home', '--lang', 'en', '--theme', 'black', '--pref', 'pushQuickFolded=fg,picture,hud') },
+            @{ name = 'R-frame-generation'; size = '1440x900'; args = @('--page', 'pro', '--tab', 'fg', '--lang', 'en') },
+            @{ name = 'R-picture'; size = '1440x900'; args = @('--page', 'pro', '--tab', 'quality', '--lang', 'en') },
+            @{ name = 'R-capture-card'; size = '1440x900'; args = @('--page', 'home', '--dialog', 'capture', '--lang', 'en', '--pref', 'pushQuickFolded=fg,picture,hud') },
+            @{ name = 'R-settings'; size = '1440x900'; args = @('--page', 'set', '--lang', 'en') },
+            @{ name = 'R-picture-sound'; size = '1440x900'; args = @('--page', 'home', '--tab', 'tuning', '--lang', 'en', '--pref', 'pushQuickFolded=fg,picture,hud') },
+            @{ name = 'R-optimize'; size = '1440x900'; args = @('--page', 'home', '--dialog', 'optimize', '--lang', 'en', '--pref', 'pushQuickFolded=fg,picture,hud') },
+            @{ name = 'R-game-presets'; size = '1440x900'; args = @('--page', 'home', '--dialog', 'games', '--lang', 'en', '--pref', 'pushQuickFolded=fg,picture,hud') },
+            @{ name = 'R-anr'; size = '1440x900'; args = @('--page', 'set', '--tab', 'comp', '--lang', 'en') },
+            @{ name = 'R-hud-protection'; size = '1440x900'; args = @('--page', 'home', '--dialog', 'hud', '--lang', 'en', '--pref', 'pushQuickFolded=fg,picture,hud') },
+            @{ name = 'R-ps5-streaming'; size = '1440x900'; args = @('--page', 'home', '--dialog', 'ps5', '--lang', 'en', '--pref', 'pushQuickFolded=fg,picture,hud') },
+            @{ name = 'R-pc-streaming'; size = '1440x900'; args = @('--page', 'home', '--dialog', 'moonlight', '--lang', 'en', '--pref', 'pushQuickFolded=fg,picture,hud') },
+            @{ name = 'R-recording-advanced'; size = '1440x900'; args = @('--page', 'set', '--tab', 'rec', '--scroll-to', 'set-recadvanced', '--lang', 'en', '--pref', 'recordAdvanced=true', '--pref', 'recordRateControl=2') },
+            @{ name = 'R-pro-all'; size = '1440x900'; args = @('--page', 'pro', '--lang', 'en') },
+            @{ name = 'R-appearance'; size = '1440x900'; args = @('--page', 'home', '--dialog', 'appearance', '--lang', 'en', '--pref', 'pushQuickFolded=fg,picture,hud') },
+            @{ name = 'R-legacy'; size = '1440x900'; args = @('--page', 'home', '--lang', 'en', '--pref', 'pushDesign=legacy', '--pref', 'pushSunset=false') },
+            @{ name = 'R-sides-folded'; size = '1440x900'; args = @('--page', 'home', '--lang', 'en', '--pref', 'pushSideCollapsed=true', '--pref', 'pushNavCollapsed=true') },
+            @{ name = 'R-pro-folded'; size = '1440x900'; args = @('--page', 'pro', '--lang', 'en', '--pref', 'pushProFolded=quality,fg,audio') }
           )
           if ($env:ONLY) { $list = @($list | Where-Object { $_.name -match $env:ONLY }); Write-Host "Only: $($list.name -join ', ')" }
           foreach ($s in $list) {
@@ -304,8 +361,11 @@ jobs:
               if ($sender -and -not $sender.HasExited) { Stop-Process -Id $sender.Id -Force }
               continue
             }
-            [W]::SetForegroundWindow($hwnd) | Out-Null; Start-Sleep -Milliseconds 800
             $r = New-Object W+RECT; [W]::GetWindowRect($hwnd, [ref]$r) | Out-Null
+            # The pointer rests in the window's bottom left corner, where nothing reacts to it: wherever the
+            # runner left it, a tooltip or a hover edge would be in the picture.
+            try { [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point(($r.L + 3), ($r.B - 4)) } catch { Write-Host "pointer: $_" }
+            [W]::SetForegroundWindow($hwnd) | Out-Null; Start-Sleep -Milliseconds 800
             $bw = $r.R - $r.L; $bh = $r.B - $r.T
             $bmp = New-Object System.Drawing.Bitmap $bw, $bh
             $g = [System.Drawing.Graphics]::FromImage($bmp)

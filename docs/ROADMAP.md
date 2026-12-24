@@ -100,6 +100,50 @@ between them (the recorder starts a new encoder between parts).
 - Professional mode: the panel over the full-screen picture can be made wider, and the picture's settings
   stand together in the Quality tab.
 
+## Done in 4.3
+
+- A new design: navigation by name, a title bar and a status strip around the same pages; a home page with
+  the sources, the picture and quick setup side by side; an index over quick setup that brings any part of
+  it to the top; an *All* tab in Professional mode; a start-up animation of its own; edges that light up in
+  the accent colour under the pointer.
+- Legacy: the interface of 4.2, one click away behind the palette, with the same features and settings.
+- The whole of quick setup on the home page and in Streaming mode in the new design (smooth frame pacing,
+  low latency, connecting at start-up, full screen on connecting).
+- AI picture enhancement can be switched on in Professional mode with no layer yet, upscale to my screen is
+  in Professional mode too, and the update buttons in Settings stand side by side.
+
+## Done in 4.3.1
+
+- The new design's sides fold: the navigation to its icons, and the settings side of the home page and of
+  Professional mode away, each with its own button in the title bar. The picture takes the room.
+- Professional mode's *All* tab: each category folds by its title and stays folded.
+- A capture card connected from the new home page plays there, with a switch for landing in Professional
+  mode as before.
+- The motion source choice stays on screen for every frame generation method and says when a method does
+  not use it; a folded quick setup section takes no room however it is folded.
+- Linux and macOS preview 0.1.1 (a contribution by ShyVortex): connecting at start works with a single
+  capture card, the sound devices are remembered, and the interface always draws with its theme.
+
+## Done in 4.4
+
+- Crosshair Hold: the crosshair (lines, a dot, a ring) is found in the middle of the screen, kept out of what
+  frame generation is given and laid back over every generated frame, so it does not flicker or double when
+  the camera moves. A switch in quick setup's HUD section, with NVIDIA VFG, DLSS frame generation, FSR, AMD
+  FRC and PushFlow; its row says when a crosshair is held.
+- The installer finishes an update while another program has the virtual camera's file loaded, and a copy
+  that fails names the files.
+
+## Done in 4.4.5
+
+- Live translation: a translated line stays for a chosen time (0 to 5 s, 1.5 unless chosen) after its original
+  ended or the next one began, or until the next translation is there.
+- The PushFlow half precision test starts from the interface: with something playing the button stops it and
+  starts the test by itself.
+- Check my setup offers FSR's lighter motion estimate to a card that shows fewer generated frames than asked
+  for, with Undo.
+- Linux and macOS (preview 0.2): the Windows build's new design round four pages, with the picture kept
+  playing across them (a contribution, pull request 18), and Crosshair Hold with the Windows build's rule.
+
 ## Next: can be built now, ships after it is measured
 
 These need card test results and performance reports from real cards before they are switched on by default.

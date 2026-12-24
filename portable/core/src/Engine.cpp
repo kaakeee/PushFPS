@@ -2,7 +2,9 @@
 // Copyright (C) 2026 DosukaSOL and the PushFPS contributors. Part of PushFPS, a modified version of Veyra.
 #include "veyra/portable/Engine.h"
 
+#include "veyra/portable/Ambient.h"
 #include "veyra/portable/Dedup.h"
+#include "veyra/engine/PushAmbient.h"  // pure C++, shared with the Windows build: the gain
 #include "veyra/engine/PushPacingRepair.h"  // pure C++, shared with the Windows build
 
 #include <algorithm>
@@ -44,6 +46,23 @@ double rateOver(const std::deque<int64_t>& times) {
     return span > 0 ? double(times.size() - 1) * 1e9 / span : 0;
 }
 
+// The rate a readout shows (stats(now)): rateOver, except that one whose events stop falls off instead of
+// keeping the last rate it had. Once the newest event is older than a quarter of a second (or two of its
+// own intervals, if longer), the span runs up to now; a second after the newest it is 0. The quarter
+// second is there because the newest entries are written a little after the fact (a frame is kept once
+// the next one is compared with it), so a picture that moves is never read as one that stopped.
+// (Pacing reads rateOver: a picture that stands still must not change how the next one is timed.)
+double liveRate(const std::deque<int64_t>& times, int64_t now) {
+    if (times.size() < 2) return 0;
+    const double span = double(times.back() - times.front());
+    if (span <= 0) return 0;
+    const double since = double(now - times.back());
+    if (since > 1e9) return 0;
+    const double interval = span / double(times.size() - 1);
+    const bool stopped = since > std::max(2 * interval, 250e6);
+    return double(times.size() - 1) * 1e9 / (stopped ? span + since : span);
+}
+
 }  // namespace
 
 Engine::Engine(EngineSettings settings) : s_(settings), pacing_(std::make_unique<Pacing>()) {
@@ -77,6 +96,8 @@ void Engine::setSettings(const EngineSettings& settings) {
     std::lock_guard lk(m_);
     const bool rebuild = settings.quality != s_.quality || settings.hudLock != s_.hudLock;
     if (settings.pacingRepair != s_.pacingRepair) pacing_->repair.reset();
+    if (settings.crosshairHold != s_.crosshairHold) holdReset_ = true;
+    if (settings.subtitleHold != s_.subtitleHold) subHoldReset_ = true;
     s_ = settings;
     if (rebuild) {
         // Fields of the old quality / masks stay valid for display; the next pair uses the new ones.
@@ -104,6 +125,7 @@ void Engine::resetLocked() {
     jobs_.clear();
     lastQuarter_.reset();
     arrivals_.clear();
+    readoutArrivals_.clear();
     keptTimes_.clear();
     lastArrival_ = lastKeptArrival_ = lastContent_ = 0;
     lastWidth_ = lastHeight_ = 0;
@@ -113,6 +135,8 @@ void Engine::resetLocked() {
     slackSeenB_ = 0;
     pacing_->repair.reset();
     hudReset_ = true;
+    holdReset_ = true;
+    subHoldReset_ = true;
     lastForward_ = {};
     lastBackward_ = {};
     shownTimes_.clear();
@@ -145,6 +169,14 @@ void Engine::push(Gray&& luma, const std::function<Bgra()>& makeImage, int64_t a
     bool boundary = false;
     uint64_t id = 0, generation = 0;
     bool queued = false;
+    // Crosshair Hold: whether it is wanted for this frame, whether to start it over, and the frame before's part.
+    bool holdWanted = false, holdStartOver = false;
+    bool ambientWanted = false;
+    std::shared_ptr<const HoldFrame> holdBefore;
+    uint64_t holdBeforeId = 0;
+    // Subtitle Hold: the same, in the subtitle band.
+    bool subWanted = false, subStartOver = false;
+    std::shared_ptr<const HoldFrame> subBefore;
     {
         std::lock_guard lk(m_);
         ++st_.framesIn;
@@ -161,6 +193,8 @@ void Engine::push(Gray&& luma, const std::function<Bgra()>& makeImage, int64_t a
         lastArrival_ = arrivalNs;
         arrivals_.push_back(arrivalNs);
         while (arrivals_.size() > 32) arrivals_.pop_front();
+        readoutArrivals_.push_back(arrivalNs);
+        while (readoutArrivals_.size() > 1 && readoutArrivals_.front() < arrivalNs - kReadoutWindowNs) readoutArrivals_.pop_front();
         if (s_.removeDuplicates && lastQuarter_ && quarter) {
             const auto r = compareForDuplicate(*lastQuarter_, *quarter);
             if (r.duplicate) { ++st_.duplicates; return; }
@@ -173,6 +207,18 @@ void Engine::push(Gray&& luma, const std::function<Bgra()>& makeImage, int64_t a
                    double(arrivalNs - lastKeptArrival_) > 250.0 * kMs;
         id = nextId_++;
         generation = generation_;
+        holdWanted = s_.crosshairHold && s_.frameGeneration;
+        ambientWanted = s_.ambient;
+        holdStartOver = holdReset_;
+        holdReset_ = false;
+        subWanted = s_.subtitleHold && s_.frameGeneration;
+        subStartOver = subHoldReset_;
+        subHoldReset_ = false;
+        if ((holdWanted || subWanted) && !frames_.empty() && !boundary) {
+            holdBefore = frames_.back()->hold;
+            subBefore = frames_.back()->subHold;
+            holdBeforeId = frames_.back()->id;
+        }
         if (!frames_.empty() && !boundary && s_.frameGeneration) {
             // Only the newest pair matters: a worker that fell behind skips the older ones (they show the
             // nearer real frame instead of a generated one).
@@ -185,6 +231,27 @@ void Engine::push(Gray&& luma, const std::function<Bgra()>& makeImage, int64_t a
     // The colour picture only for real frames (the conversion costs more than everything above).
     auto frameImage = std::make_shared<const Bgra>(makeImage());
     if (frameImage->width != width || frameImage->height != height) return;
+
+    // Crosshair Hold, on the colour picture (hold_ belongs to this thread). Every kept frame is looked at in
+    // order; with the switch off nothing is kept from one frame to the next.
+    std::shared_ptr<const HoldFrame> holdFrame;
+    std::shared_ptr<const HoldPair> holdPair;
+    if (holdStartOver || !holdWanted) hold_.reset();
+    if (holdWanted) {
+        holdFrame = hold_.frame(*frameImage);
+        if (holdFrame && holdBefore) holdPair = CrosshairHold::pair(*holdBefore, *holdFrame);
+    }
+    std::shared_ptr<const HoldFrame> subFrame;
+    std::shared_ptr<const HoldPair> subPair;
+    if (subStartOver || !subWanted) subHold_.reset();
+    if (subWanted) {
+        subFrame = subHold_.frame(*frameImage);
+        if (subFrame && subBefore) subPair = CrosshairHold::pair(*subBefore, *subFrame);
+    }
+
+    // Ambient fill's copy (about 2 ms at 4K here, on this thread and not the one that draws).
+    std::shared_ptr<const Bgra> ambientImage;
+    if (ambientWanted) ambientImage = std::make_shared<const Bgra>(ambient::make(*frameImage, veyra::engine::kPushAmbientEncodedGain));
 
     std::lock_guard lk(m_);
     // Started over meanwhile (another size, a reset): this frame belongs to what was thrown away.
@@ -209,6 +276,16 @@ void Engine::push(Gray&& luma, const std::function<Bgra()>& makeImage, int64_t a
     frame->arrival = arrivalNs;
     frame->image = std::move(frameImage);
     frame->pyramid = std::move(pyramid);
+    frame->hold = holdFrame;
+    frame->holdPair = holdPair;
+    frame->subHold = subFrame;
+    frame->subHoldPair = subPair;
+    frame->holdPairWith = holdPair || subPair ? holdBeforeId : 0;
+    frame->ambient = std::move(ambientImage);
+    st_.holdState = holdWanted && holdFrame ? 1 : 0;
+    st_.holdPixels = holdFrame ? holdFrame->masked : 0;
+    st_.subHoldState = subWanted && subFrame ? 1 : 0;
+    st_.subHoldPixels = subFrame ? subFrame->masked : 0;
     ++st_.kept;
     frames_.push_back(frame);
     while (frames_.size() > kMaxFrames) frames_.pop_front();
@@ -269,6 +346,11 @@ void Engine::waitIdle() {
     idle_.wait(lk, [&] { return jobs_.empty() && !busy_; });
 }
 
+std::shared_ptr<const Bgra> Engine::newestImage() const {
+    std::lock_guard lk(m_);
+    return frames_.empty() ? nullptr : frames_.back()->image;
+}
+
 Pick Engine::pick(int64_t displayNs) {
     std::lock_guard lk(m_);
     Pick p;
@@ -285,6 +367,7 @@ Pick Engine::pick(int64_t displayNs) {
     if (frames_.empty()) return p;
     auto showOne = [&](const std::shared_ptr<const ContentFrame>& f) {
         p.a = p.b = f->image;
+        p.ambientA = p.ambientB = f->ambient;
         p.aId = p.bId = f->id;
         p.t = 0;
     };
@@ -376,11 +459,15 @@ Pick Engine::pick(int64_t displayNs) {
                 }
                 p.a = A->image;
                 p.b = B->image;
+                p.ambientA = A->ambient;
+                p.ambientB = B->ambient;
                 p.aId = A->id;
                 p.bId = B->id;
                 p.t = t;
                 p.fields = fields;
-                if (t <= 0.f) { p.b = p.a; p.bId = p.aId; p.fields = nullptr; }
+                p.hold = B->holdPairWith == A->id ? B->holdPair : nullptr;
+                p.subHold = B->holdPairWith == A->id ? B->subHoldPair : nullptr;
+                if (t <= 0.f) { p.b = p.a; p.ambientB = p.ambientA; p.bId = p.aId; p.fields = nullptr; p.hold = nullptr; p.subHold = nullptr; }
                 {
                     const double less = lateMarginMs_ - std::max(0.0, lateMarginMs_ - 0.002);
                     lateMarginMs_ -= less;
@@ -424,6 +511,15 @@ EngineStats Engine::stats() const {
     s.delayMs = delayNs_ / double(kMs);
     s.marginMs = lateMarginMs_;
     s.slackMs = slack_.empty() ? 0.0 : *std::min_element(slack_.begin(), slack_.end());
+    return s;
+}
+
+EngineStats Engine::stats(int64_t nowNs) const {
+    EngineStats s = stats();
+    std::lock_guard lk(m_);
+    s.transportFps = liveRate(readoutArrivals_, nowNs);
+    s.contentFps = liveRate(keptTimes_, nowNs);
+    s.outputFps = liveRate(shownTimes_, nowNs);
     return s;
 }
 

@@ -200,6 +200,20 @@ VPage {
                     }
                     VH3 { text: qsTr("颜色"); Layout.topMargin: 6 }
                     VGroup {
+                        // PushFPS redesign: the design itself. The palette button's panel has the same switch
+                        // (PushAppearanceDialog.qml); both write preference pushDesign.
+                        VRow {
+                            objectName: "set-design-row"
+                            label: qsTr("设计")
+                            hint: qsTr("新版把导航、预览和全部快速设置放在同一个窗口里；旧版是 4.2 及更早版本的界面。两种设计的功能完全相同")
+                            hintBelow: true
+                            VSeg {
+                                objectName: "set-design"
+                                options: [{ id: "new", label: qsTr("新版") }, { id: "legacy", label: qsTr("旧版") }]
+                                current: Theme.modern ? "new" : "legacy"
+                                onPicked: id => veyra.setPreference("pushDesign", id)
+                            }
+                        }
                         // PushFPS appearance: six backgrounds, each drawn as it looks with the chosen accent, and
                         // seven accents. Every pair is checked for contrast (tst_push_appearance.qml).
                         VRow {
@@ -227,7 +241,7 @@ VPage {
                                     delegate: Rectangle {
                                         id: themeTile
                                         required property var modelData
-                                        readonly property var look: Theme.surfaces[modelData.id]
+                                        readonly property var look: Theme.surfaceOf(modelData.id)   // (as this design draws it)
                                         readonly property bool lightLook: modelData.id === "light"
                                         readonly property bool on: themePicker.shown === modelData.id
                                         objectName: "set-theme-" + modelData.id
@@ -331,6 +345,7 @@ VPage {
                             }
                         }
                         VRow {
+                            visible: !Theme.modern   // (the new design's background is one flat colour)
                             label: qsTr("背景渐变强度")
                             hint: Theme.dusk ? qsTr("日落天空的渐变强度，带抖动防色带") : qsTr("深黑底上的极轻渐变与抖动（防色带）")
                             VSeg {
@@ -345,6 +360,7 @@ VPage {
                     VGroup {
                         // PushFPS Sunset City: the logo on the home page, the intro (PushIntro.qml) and the music.
                         VRow {
+                            visible: !Theme.modern   // (the logo of the legacy home page; the new design has the wordmark in its title bar)
                             label: qsTr("日落之城标志")
                             hint: qsTr("首页的 PushFPS 标志里是霓虹日落下的城市；关闭后显示经典标志")
                             VSwitch {
@@ -355,7 +371,8 @@ VPage {
                         }
                         VRow {
                             label: qsTr("启动动画")
-                            hint: qsTr("打开 PushFPS 时播放约 3 秒的日落之城开场，单击或按任意键可跳过")
+                            hint: Theme.modern ? qsTr("打开 PushFPS 时播放约 2 秒的开场动画，单击或按任意键可跳过")
+                                               : qsTr("打开 PushFPS 时播放约 3 秒的日落之城开场，单击或按任意键可跳过")
                             VSwitch {
                                 objectName: "set-intro"
                                 checked: veyra.preferences.introAnimation !== false
@@ -590,6 +607,17 @@ VPage {
                                 objectName: "set-sharp-scaling"
                                 checked: veyra.preferences.pushSharpScaling !== false
                                 onToggled: checked => veyra.setPreference("pushSharpScaling", checked)
+                            }
+                        }
+                        // PushFPS: the measurement clock drawn into the picture (engine/PushMeasureClock.h).
+                        VRow {
+                            objectName: "set-measure-clock-row"
+                            label: qsTr("测量时钟")
+                            hint: qsTr("在画面里画出毫秒时钟（测试信号时钟的左侧），用手机慢动作拍下即可量出全屏的实际延迟；平时请保持关闭")
+                            VSwitch {
+                                objectName: "set-measure-clock"
+                                checked: veyra.preferences.pushMeasureClock === true
+                                onToggled: checked => veyra.setPreference("pushMeasureClock", checked)
                             }
                         }
                     }
@@ -970,6 +998,8 @@ VPage {
                                     if (!pr) { veyra.setPreference("recordProfile", ""); return }
                                     const prefs = OutputPresets.recordPrefs(pr)
                                     for (const k in prefs) veyra.setPreference(k, prefs[k])
+                                    // PushFPS 4.5.4: what is chosen here wins; the record window's "smaller files" share goes.
+                                    veyra.setPreference("pushRecordBitrateScale", 100)
                                 }
                             }
                         }
@@ -1000,7 +1030,11 @@ VPage {
                         }
                         VRow {
                             label: qsTr("录制码率")
-                            hint: qsTr("自动按画面尺寸和帧率选择；数字为 Mbps，越高越清晰、文件也越大")
+                            // PushFPS 4.5.4: the record window's "smaller files" (half the automatic rate) is said here too.
+                            hint: Number(veyra.preferences.recordBitrateKbps || 0) <= 0 && veyra.recordingBitrateMbps <= 0
+                                  && Number(veyra.preferences.pushRecordBitrateScale || 100) !== 100
+                                ? qsTr("自动码率的一半：录制窗口里选了“小文件”。在这里选“自动”就会用完整的自动码率")
+                                : qsTr("自动按画面尺寸和帧率选择；数字为 Mbps，越高越清晰、文件也越大")
                             VSeg {
                                 objectName: "set-recbitrate"
                                 readonly property int presetKbps: Number(veyra.preferences.recordBitrateKbps || 0)
@@ -1013,6 +1047,8 @@ VPage {
                                     if (id === "k") return
                                     veyra.setPreference("recordBitrateKbps", 0)
                                     veyra.setPreference("recordBitrateMbps", Number(id))
+                                    // PushFPS 4.5.4: a rate chosen here is the rate recorded with, nothing hidden halves it.
+                                    veyra.setPreference("pushRecordBitrateScale", 100)
                                 }
                             }
                         }
@@ -1360,6 +1396,9 @@ VPage {
                                 onEdited: t => veyra.setPreference("pushDiscordWebhook", t)
                             }
                         }
+                        // PushFPS: the Discord status (what friends see on the user's Discord profile).
+                        PushDiscordRow { part: "status" }
+                        PushDiscordRow { part: "game" }
                     }
                     VH3 { text: qsTr("虚拟摄像机"); Layout.topMargin: 6 }
                     VGroup {
@@ -1783,7 +1822,7 @@ VPage {
                         }
                         VRow {
                             label: qsTr("请求码率")
-                            hint: qsTr("发给 PS5 的带宽请求，主机不保证达到")
+                            hint: qsTr("发给 PS5 的带宽请求，主机不保证达到。有线网络下 30 Mbps 或更高会更清晰；画面卡顿就调低")
                             VSelect {
                                 objectName: "set-ps5-bitrate"
                                 implicitWidth: 130
@@ -1795,11 +1834,11 @@ VPage {
                         }
                         VRow {
                             label: qsTr("PSN 账号")
-                            hint: qsTr("在 PSNTools 网页获取 Account ID，再到 PS5 串流窗口填写并配对。")
+                            hint: qsTr("“获取 Account ID”会打开 PS5 串流窗口，并在索尼自己的页面登录后替你填入 Account ID。")
                             hintBelow: true
                             RowLayout {
                                 spacing: 6
-                                VButton { objectName: "set-ps5-account-lookup"; text: qsTr("获取 Account ID"); ghost: true; onClicked: veyra.ps5OpenAccountChecker() }
+                                VButton { objectName: "set-ps5-account-lookup"; text: qsTr("获取 Account ID"); ghost: true; onClicked: { veyra.openPs5Dialog(); veyra.ps5OpenAccountChecker() } }
                                 VButton { objectName: "set-ps5-pairing"; text: qsTr("配对设置"); ghost: true; onClicked: veyra.openPs5Dialog() }
                             }
                         }
@@ -1847,6 +1886,11 @@ VPage {
                                 { id: "replay", a: qsTr("保存即时回放"), note: qsTr("需先在 设置 → 录制 开启即时回放；游戏模式下在游戏里也能用") },
                                 { id: "marker", a: qsTr("录制时标记这一刻"), note: qsTr("时间记在录像旁边的文本文件里，剪辑时好找") },
                                 { id: "readText", a: qsTr("读取画面上的文字"), note: qsTr("打开后立即读取；窗口开着时再按一次，读现在的画面") },
+                                { id: "latencyOverlay", a: qsTr("显示 / 隐藏延迟读数"), note: qsTr("全屏时也能用，不用退出全屏") },
+                                { id: "compareClip", a: qsTr("开始 / 停止对比片段"), note: qsTr("按 设置 → 录制 里对比片段的布局和长度录制；再按一次停止") },
+                                { id: "fgToggle", a: qsTr("开启 / 关闭补帧") },
+                                { id: "enhanceToggle", a: qsTr("开启 / 关闭 AI 画面增强") },
+                                { id: "micMute", a: qsTr("PS5 语音聊天：麦克风静音 / 打开"), note: qsTr("PS5 远程游玩开着“电脑麦克风”时；鼠标和键盘交给主机时也能用") },
                                 { id: "toggleMode", a: qsTr("切换极简 / 专业") },
                                 { id: "gamePanel", a: qsTr("游戏模式：调整画面"), note: qsTr("仅在游戏模式中接管按键；支持 Ctrl、Alt、Shift 组合") },
                                 { id: "gameExit", a: qsTr("游戏模式：退出鼠标穿透"), note: qsTr("退出全屏，恢复普通窗口操作") }
@@ -1856,31 +1900,59 @@ VPage {
                                 required property var modelData
                                 label: modelData.a
                                 hint: modelData.note || ""
-                                Rectangle {
-                                    objectName: "key-" + keyRow.modelData.id
-                                    readonly property bool capturing: root.capturingKey === keyRow.modelData.id
-                                    implicitWidth: Math.max(64, keyText.implicitWidth + 20)
-                                    implicitHeight: 26
-                                    radius: 7
-                                    color: capturing ? Theme.accentSoft : Theme.ink(0.06)
-                                    border.width: 1
-                                    border.color: capturing ? Theme.accent : Theme.stroke
-                                    Text {
-                                        id: keyText
-                                        anchors.centerIn: parent
-                                        text: parent.capturing ? qsTr("按下新按键…") : (veyra.shortcuts[keyRow.modelData.id] || qsTr("未设置"))
-                                        color: Theme.t1
-                                        font.family: Theme.fontMono
-                                        font.pixelSize: Theme.fsSmall
+                                // PushFPS (4.5.3): a key can be taken off an action (the game mode keys always keep one).
+                                readonly property bool clearable: keyRow.modelData.id !== "gamePanel" && keyRow.modelData.id !== "gameExit"
+                                RowLayout {
+                                    spacing: 6
+                                    VButton {
+                                        objectName: "key-clear-" + keyRow.modelData.id
+                                        visible: keyRow.clearable && !!veyra.shortcuts[keyRow.modelData.id] && root.capturingKey !== keyRow.modelData.id
+                                        ghost: true
+                                        text: qsTr("清除")
+                                        onClicked: veyra.clearShortcut(keyRow.modelData.id)
                                     }
-                                    HoverHandler { cursorShape: Qt.PointingHandCursor }
-                                    TapHandler { onTapped: { root.capturingKey = keyRow.modelData.id; keyCatcher.forceActiveFocus() } }
+                                    Rectangle {
+                                        objectName: "key-" + keyRow.modelData.id
+                                        readonly property bool capturing: root.capturingKey === keyRow.modelData.id
+                                        implicitWidth: Math.max(64, keyText.implicitWidth + 20)
+                                        implicitHeight: 26
+                                        radius: 7
+                                        color: capturing ? Theme.accentSoft : Theme.ink(0.06)
+                                        border.width: 1
+                                        border.color: capturing ? Theme.accent : Theme.stroke
+                                        Text {
+                                            id: keyText
+                                            anchors.centerIn: parent
+                                            text: parent.capturing ? qsTr("按下新按键…") : (veyra.shortcuts[keyRow.modelData.id] || qsTr("未设置"))
+                                            color: Theme.t1
+                                            font.family: Theme.fontMono
+                                            font.pixelSize: Theme.fsSmall
+                                        }
+                                        HoverHandler { cursorShape: Qt.PointingHandCursor }
+                                        TapHandler { onTapped: { root.capturingKey = keyRow.modelData.id; keyCatcher.forceActiveFocus() } }
+                                    }
                                 }
                             }
                         }
                         VRow {
                             label: qsTr("恢复默认")
                             VButton { text: qsTr("全部还原"); ghost: true; onClicked: veyra.resetShortcuts() }
+                        }
+                    }
+                    // PushFPS: the keyboard and mouse as a controller for the console (PushKbmDialog.qml).
+                    VGroup {
+                        VRow {
+                            objectName: "set-kbm"
+                            label: qsTr("鼠标和键盘")
+                            hint: qsTr("用鼠标和键盘玩主机游戏：GTA 6、GTA V 和 Red Dead Redemption 2 的键位，每个键都可以改")
+                            VButton { objectName: "set-kbm-open"; text: qsTr("按键设置"); onClicked: veyra.navigate("kbm") }
+                        }
+                        // PushFPS 4.6: the controller's buttons on other buttons (PushPadRemapDialog.qml).
+                        VRow {
+                            objectName: "set-padremap"
+                            label: qsTr("手柄按键")
+                            hint: qsTr("把手柄上的按键换到别的按键上：主机收到的是换过的按键")
+                            VButton { objectName: "set-padremap-open"; text: qsTr("更改"); onClicked: veyra.navigate("padremap") }
                         }
                     }
                     VGroup {
@@ -1938,6 +2010,55 @@ VPage {
                     visible: root.section === "comp"
                     onVisibleChanged: if (visible) { veyra.refreshComponentList(); root.anrState = veyra.pushAnrState() }
                     VH1 { text: qsTr("组件与许可") }
+                    // PushFPS 4.7: PushFPS Native, the optional package for PC games (Native mode). Installed by the copy
+                    // of the installer beside PushFPS.exe (ui/PushNativeMode.h); the page appears once it is there.
+                    VGroup {
+                        objectName: "set-native"
+                        VRow {
+                            objectName: "set-native-row"
+                            label: "PushFPS Native"
+                            hint: veyra.pushNative && veyra.pushNative.installed
+                                  ? qsTr("已安装。侧栏里的 Native 模式可以把它装进单人 PC 游戏并调整设置。")
+                                  : qsTr("PushFPS 家族的 PC 游戏版本：为单人 Direct3D 11 和 12 游戏提供补帧、HDR 和游戏内菜单，只用于没有反作弊的单人游戏。安装后侧栏会出现 Native 模式。约 1 MB，从它的 GitHub 发布页下载并校验 SHA-256。")
+                            VTag {
+                                objectName: "set-native-status"
+                                text: veyra.pushNative && veyra.pushNative.installed ? qsTr("已安装") : qsTr("未安装")
+                                kind: veyra.pushNative && veyra.pushNative.installed ? "ok" : ""
+                            }
+                        }
+                        VRow {
+                            label: veyra.pushNative && veyra.pushNative.installed ? qsTr("版本 %1").arg(veyra.pushNative.version) : qsTr("安装")
+                            hint: veyra.pushNative ? veyra.pushNative.message : ""
+                            hintColor: veyra.pushNative && veyra.pushNative.messageBad ? Theme.err : Theme.t3
+                            RowLayout {
+                                spacing: 6
+                                VButton {
+                                    objectName: "set-native-install"
+                                    primary: !(veyra.pushNative && veyra.pushNative.installed)
+                                    enabled: !!veyra.pushNative && veyra.pushNative.packageAvailable && !veyra.pushNative.packageBusy
+                                    text: veyra.pushNative && veyra.pushNative.packageBusy ? qsTr("请稍候…")
+                                          : veyra.pushNative && veyra.pushNative.installed
+                                            ? (veyra.pushNative.version === veyra.pushNative.pinnedVersion ? qsTr("修复") : qsTr("更新"))
+                                            : qsTr("下载并安装")
+                                    onClicked: veyra.pushNative.installPackage()
+                                }
+                                VButton {
+                                    objectName: "set-native-open"
+                                    visible: !!veyra.pushNative && veyra.pushNative.installed
+                                    text: qsTr("打开 Native 模式")
+                                    onClicked: root.requestPage("native")
+                                }
+                                VButton {
+                                    objectName: "set-native-remove"
+                                    visible: !!veyra.pushNative && veyra.pushNative.installed
+                                    ghost: true
+                                    enabled: !!veyra.pushNative && !veyra.pushNative.packageBusy
+                                    text: qsTr("从 PushFPS 中移除")
+                                    onClicked: veyra.pushNative.removePackage()
+                                }
+                            }
+                        }
+                    }
                     // PushFPS: Apex Neural Rendering. ANR may not be redistributed, so PushFPS links to
                     // Apex's releases and installs the package the user downloaded on this PC.
                     VGroup {
@@ -2142,6 +2263,9 @@ VPage {
                                   ? (veyra.updates.canInstall ? qsTr("发现新版本 %1，已签名，可以一键安装").arg(veyra.updates.latestVersion)
                                                               : qsTr("发现新版本 %1").arg(veyra.updates.latestVersion))
                                   : qsTr("启动时自动检查，有更新时提示")
+                            // (PushFPS 4.2.2) A row lays out one control: the three buttons stood on top of each other ("View update" over "Install update").
+                            RowLayout {
+                            spacing: 8
                             VButton {
                                 text: veyra.updates.checking ? qsTr("检查中…") : qsTr("检查")
                                 enabled: !veyra.updates.checking
@@ -2159,6 +2283,7 @@ VPage {
                                 visible: veyra.updates.latestVersion.length > 0
                                 text: qsTr("查看更新")
                                 onClicked: veyra.updates.openRelease()
+                            }
                             }
                         }
                         VRow {

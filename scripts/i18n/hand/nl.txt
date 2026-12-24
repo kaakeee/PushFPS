@@ -1545,3 +1545,66 @@ zh:在画面上按住左键拖动分割线：左边增强、右边原画。|Houd
 zh:全屏时画面只是被拉大到屏幕大小，所以看起来发软。开启放大后由显卡把画面放大到屏幕分辨率，更清晰，也更吃显卡；帧率掉了就关掉|Op volledig scherm wordt het beeld alleen uitgerekt tot de grootte van het scherm, daarom oogt het zacht. Met upscaling aan vergroot de grafische kaart het naar de resolutie van het scherm: scherper, en meer werk voor de kaart. Zet het weer uit als de framerate daalt
 zh:采集的画面比屏幕小时，全屏只是把它拉大，看起来发软。开启后由显卡把画面放大到屏幕分辨率，边缘和文字更清晰，也更吃显卡。放大方式可以在专业模式的「画质」里更换|Als het vastgelegde beeld kleiner is dan je scherm, wordt het op volledig scherm alleen uitgerekt en oogt het zacht. Hiermee schaalt de grafische kaart het op naar de resolutie van het scherm: randen en tekst zijn scherper, en de kaart moet harder werken. De upscaler kies je in de professionele modus onder Kwaliteit
 zh:把画面分成两半：一边是没有 AI 画面增强的原画，另一边是增强后的画面，方便边调边看。在专业模式的画面上或全屏时，按住鼠标左键可以拖动分割线；两侧可以交换|Splitst het beeld in tweeën: de ene kant is het origineel zonder AI-beeldverbetering, de andere het verbeterde beeld, zodat je kunt bijstellen terwijl je kijkt. Op het beeld van de professionele modus of op volledig scherm houd je de linkermuisknop ingedrukt om de scheidingslijn te slepen; de kanten kunnen worden gewisseld
+zh:开关、风格、微调和其他画面设置现在都在「画质」页|De schakelaar, de stijl, de fijnafstelling en de andere beeldinstellingen staan nu op het tabblad Kwaliteit
+zh:设计|Ontwerp
+zh:新版|Nieuw
+zh:旧版|Legacy
+zh:新版把导航、预览和全部快速设置放在同一个窗口里；旧版是 4.2 及更早版本的界面。两种设计的功能完全相同|Nieuw zet de navigatie, het voorbeeld en alle snelle instellingen in één venster. Legacy is de interface van 4.2 en eerder. Beide ontwerpen hebben precies dezelfde functies
+zh:更多外观设置|Meer weergave-instellingen
+zh:语言、启动方式和窗口选项在「设置」里|Taal, opstarten en vensteropties staan in Instellingen
+zh:打开 PushFPS 时播放约 2 秒的开场动画，单击或按任意键可跳过|Speelt een intro van 2 seconden af wanneer PushFPS opent; klik of druk op een toets om over te slaan
+zh:展开导航栏|Navigatie uitklappen
+zh:收起导航栏|Navigatie inklappen tot pictogrammen
+zh:显示右侧设置栏|Instellingenpaneel rechts tonen
+zh:隐藏右侧设置栏|Instellingenpaneel rechts verbergen
+zh:当前补帧方式自行估算运动，不使用此选项|Deze methode voor framegeneratie berekent de beweging zelf en gebruikt deze keuze niet
+zh:连接采集卡后打开专业模式|Pro-modus openen bij verbinden van een capturekaart
+zh:关闭时留在首页，画面显示在首页中间|Uit: je blijft op Start, waar het beeld in het midden speelt
+zh:“连接后自动全屏”已开启：连接后总是进入专业模式并全屏|"Volledig scherm bij verbinden" staat aan: verbinden opent altijd de Pro-modus op volledig scherm
+zh:准星保持|Crosshair Hold
+zh:准星静止而背后的画面在动时，补帧会把准星当成背景一起移动：它从原位消失，在两侧各出现一个较淡的重影。开启后，PushFPS 在屏幕中央找出准星，补帧前先把它从画面里取出，补帧后再原样放回。准星刚出现或其线条正在收放时，需要先静止片刻才会被识别。|Als het vizier stilstaat terwijl het beeld erachter beweegt, schuift framegeneratie het vizier met de achtergrond mee: het verdwijnt van zijn plek en aan weerszijden verschijnt een vagere kopie. Met deze optie aan zoekt PushFPS het vizier in het midden van het scherm, haalt het vóór de framegeneratie uit het beeld en zet het er daarna ongewijzigd weer in. Een vizier dat net is verschenen, of waarvan de lijnen nog in- of uitschuiven, moet eerst even stilstaan voordat het wordt herkend.
+zh:已关闭：画面移动时准星可能闪烁或出现重影|Uit: het vizier kan flikkeren of nabeelden geven als het beeld beweegt
+zh:已开启：准星不交给补帧，补出的每一帧里都原样放回|Aan: het vizier blijft buiten de framegeneratie en wordt in elk gegenereerd frame ongewijzigd teruggezet
+zh:当前补帧方式暂不支持：可用于 NVIDIA VFG、AMD FRC 和 PushFlow|Nog niet met deze framegeneratiemethode: het werkt met NVIDIA VFG, AMD FRC en PushFlow
+zh:正在运行：已找到准星，补出的每一帧里都原样放回|Actief: vizier gevonden. Het wordt in elk gegenereerd frame ongewijzigd teruggezet
+zh:正在运行：画面中央还没有找到准星（背后的画面动起来才会识别）|Actief: nog geen vizier gevonden in het midden van het beeld (het wordt herkend zodra het beeld erachter beweegt)
+zh:已开启：有画面播放并且补帧开启后开始运行|Aan: het begint zodra er beeld speelt met framegeneratie aan
+zh:这种补帧方式暂不支持，请换一种补帧方式|Nog niet met deze methode voor framegeneratie: kies een andere
+zh:统计|Statistieken
+zh:返回|Terug
+zh:延迟|Vertraging
+zh:画面尺寸|Beeldgrootte
+zh:输出帧率|Framerate van de uitvoer
+zh:声音延迟|Geluidsvertraging
+zh:去除的重复帧|Verwijderde dubbele frames
+zh:镜头切换|Scènewissels
+zh:没赶上的运动|Beweging niet op tijd klaar
+zh:这台电脑的额外等待|Extra wachttijd op deze computer
+zh:译文停留时间|Vertaling blijft staan
+zh:原字幕结束或换成下一句后，译文继续显示这么久，方便读完；下一句的译文一出来就换上。设为 0 就和原字幕一起消失|Nadat de oorspronkelijke regel eindigt of de volgende begint, blijft de vertaling zo lang staan dat je hem kunt uitlezen; de volgende vertaling vervangt hem zodra die er is. Bij 0 verdwijnt hij samen met de oorspronkelijke regel
+zh:正在停止播放…|Afspelen wordt gestopt…
+zh:停止播放并测试|Afspelen stoppen en testen
+zh:已测试：半精度在这块显卡上并不更快，继续使用全精度|Getest: halve precisie is op deze grafische kaart niet sneller, dus volledige precisie blijft in gebruik
+zh:先测试这块显卡；通过后才能开启。测试需要先停止播放|Test eerst deze grafische kaart; daarna kan het worden ingeschakeld. Voor de test moet het afspelen eerst stoppen
+zh:FSR 的运动估算可以更省|De bewegingsschatting voor FSR kan lichter
+zh:FSR 补帧前，PushFPS 先从画面里估算运动。改用更省的估算后每帧少占显卡，中低端显卡更容易跟上；物体边缘会粗一些，看起来变差就撤销|Voordat FSR een frame genereert, schat PushFPS de beweging uit het beeld. Een lichtere schatting vraagt per frame minder van de grafische kaart, waardoor midrange- en instapkaarten het makkelijker bijhouden; randen van objecten worden iets ruwer. Maak het ongedaan als het er slechter uitziet
+zh:改用更省的运动估算|Lichtere bewegingsschatting gebruiken
+zh:发给 PS5 的带宽请求，主机不保证达到。有线网络下 30 Mbps 或更高会更清晰；画面卡顿就调低|De bandbreedte die aan de PS5 wordt gevraagd; de console belooft niet die te halen. Op een bekabeld netwerk is 30 Mbps of meer scherper; zet het lager als het beeld hapert
+zh:有画面播放时开始放大|Upscalen begint zodra er beeld wordt afgespeeld
+zh:画面显示得不比原尺寸大，现在不需要放大|Het beeld wordt niet groter getoond dan het is: nu valt er niets te upscalen
+zh:这台电脑的图形接口不能运行放大：需要 Vulkan、Metal 或 OpenGL 4.3|De grafische interface van deze computer kan geen upscaling uitvoeren: daarvoor is Vulkan, Metal of OpenGL 4.3 nodig
+zh:放大没能在这块显卡上启动，画面照常显示|Upscaling kon niet starten op deze videokaart; het beeld wordt gewoon getoond
+zh:0 只放大不锐化；50 为 NVIDIA 默认。一次最多放大 2 倍，更大的倍数由普通缩放补足。|0 vergroot zonder te verscherpen; 50 is de standaard van NVIDIA. NIS vergroot per keer tot 2×; grotere factoren worden met gewone schaling afgemaakt.
+zh:帧节奏修复|Framepacing-herstel
+zh:Linux 和 macOS 预览版：补帧、帧节奏修复和实时 HUD 锁定都是 PushFPS 自己的技术，不需要 NVIDIA、AMD 或 Intel 的组件。|Linux- en macOS-preview: framegeneratie, Framepacing-herstel en Live HUD Lock zijn eigen technologie van PushFPS en hebben geen onderdelen van NVIDIA, AMD of Intel nodig.
+zh:一键打开所有不影响画质的低延迟设置：显卡只排队一帧（NVIDIA 显卡用 NVIDIA 低延迟），连接后进入全屏（绕过桌面合成，少等一次刷新），屏幕支持 G-SYNC/FreeSync 时用可变刷新同步（不撕裂、不跳帧）。补帧、AI 增强、HUD 锁定和帧节奏修复保持不变。关闭后恢复之前的设置|Zet in één keer alle instellingen voor lage latentie aan die geen beeldkwaliteit kosten: de videokaart zet maar één frame in de wachtrij (NVIDIA Low Latency op NVIDIA-kaarten), volledig scherm bij verbinden (slaat de bureaubladcompositor over, één verversing minder wachten) en variabele verversing op G-SYNC/FreeSync-schermen (geen tearing, geen overgeslagen frames). Framegeneratie, AI-verbetering, HUD-vergrendeling en Framepacing-herstel blijven zoals ze zijn. Uitzetten zet je vorige instellingen terug
+zh:已开启：运动估计用「快速」，帧节奏修复关闭。关闭后恢复原来的设置|Aan: beweging wordt op de snelle manier bepaald en Framepacing-herstel staat uit. Uitzetten zet terug wat eerder was ingesteld
+zh:帧节奏修复 · 已重排 %1%|Framepacing-herstel · %1% opnieuw getimed
+zh:帧节奏修复 · 等待去重测出帧率|Framepacing-herstel · wacht tot het verwijderen van dubbele frames de framerate heeft gemeten
+zh:引擎未接受帧节奏修复，原设置保留|De engine nam Framepacing-herstel niet aan; de vorige instelling blijft
+zh:黑边|Balken
+zh:裁切|Bijsnijden
+zh:拉伸|Uitrekken
+zh:裁剪和缩放|Bijsnijden en schalen
+zh:宽屏填充|Breedbeeldvulling
+zh:氛围填充|Ambient

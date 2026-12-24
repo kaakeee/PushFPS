@@ -23,9 +23,12 @@
 #include "veyra/pushflow/PushFlowPredict.h"
 #include "veyra/pushflow/PushFlowBackend.h"
 #include "veyra/pushflow/PushFlowMotion.h"
+#include "veyra/engine/NrFineTuneSettings.h"
 #include "veyra/engine/PushHudSampler.h"
 #include "veyra/pipeline/PushHudLock.h"
 #include "veyra/pipeline/PushHudStill.h"
+#include "veyra/pipeline/PushOverlay.h"
+#include "veyra/pipeline/PushOverlayPass.h"
 #include "veyra/pipeline/PushAmbientPass.h"
 #include "veyra/pipeline/PushEnhanceShape.h"
 #include "veyra/engine/PushAmbient.h"
@@ -1432,7 +1435,7 @@ void testEnhanceShape(Gpu& gpu) {
     pipeline::DescriptorStager stager;
     std::vector<uint8_t> cs;
     const bool made = base.texture && input.texture && fin.texture && out.texture && stager.initialize(device, 8) &&
-                      pass.loadShader("NrResidualComposite.dxil", cs) && pass.create(device, cs, 4, 3, 1, 40);
+                      pass.loadShader("NrResidualComposite.dxil", cs) && pass.create(device, cs, 4, 3, 1, UINT(engine::kNrResidualConstantCount));
     check(made, "enhance shape: the production composite shader loads");
     if (!made) return;
     stager.stageSrv(base.texture.Get(), nullptr, pass.heap.Get(), 0);
@@ -1480,9 +1483,10 @@ void testEnhanceShape(Gpu& gpu) {
         auto u2 = recordFill(gpu, fin, bytes(d.fin), inState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         inState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         barrier(out.texture.Get(), outState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        float c[40]{};
+        // (The engine's own blocks in between stay zero: no residual stack, no output encoding, its fine-tune off.)
+        float c[engine::kNrResidualConstantCount]{};
         c[0] = total; c[1] = 1; c[2] = 1; c[3] = color; c[4] = luminance; c[7] = hdr ? 1.0f : 0.0f; c[31] = hdr ? 1.0f : 0.0f;
-        std::copy(shape.begin(), shape.end(), c + 36);
+        std::copy(shape.begin(), shape.end(), c + engine::kPushShapeConstantOffset);
         pass.bind(gpu.list.Get(), c, pipeline::gpuHandleOf(pass, 0).ptr, pipeline::gpuHandleOf(pass, 3).ptr);
         gpu.list->Dispatch((W + 15) / 16, (H + 15) / 16, 1);
         barrier(out.texture.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -1504,14 +1508,38 @@ void testEnhanceShape(Gpu& gpu) {
         if (b >= 0 && anchor > 0 && requested < anchorDelta) return anchor / (1.0f + (anchorDelta - requested) / anchor);
         return b + requested;
     };
+    // The same for an HDR picture, in BT.2020 (HdrColor.hlsli's matrices; NrResidualComposite.hlsl, shadowSafeHdr2020).
+    auto to2020 = [](ref::Rgb c) { return ref::Rgb{.627404f * c.r + .329283f * c.g + .043313f * c.b, .069097f * c.r + .919540f * c.g + .011362f * c.b, .016391f * c.r + .088013f * c.g + .895595f * c.b}; };
+    auto to709 = [](ref::Rgb c) { return ref::Rgb{1.660491f * c.r - .587641f * c.g - .072850f * c.b, -.124550f * c.r + 1.132900f * c.g - .008349f * c.b, -.018151f * c.r - .100579f * c.g + 1.118730f * c.b}; };
+    auto shadowSafeHdr = [](float b, float rawD, float reqD) {
+        if (reqD >= 0.0f) return b + reqD;
+        if (b <= 0.0f) return b;
+        const float anchorDelta = std::min(rawD, 0.0f), anchor = b + anchorDelta;
+        if (anchor > 1e-5f && reqD < anchorDelta) return anchor / (1.0f + (anchorDelta - reqD) / anchor);
+        if (b + reqD <= 0.0f) return b / (1.0f + (-reqD) / std::max(b, 1e-5f));
+        return b + reqD;
+    };
     auto expected = [&](const Data& d, float total, const PushEnhanceShape& shape, bool hdr, size_t i, float color = 1.0f, float luminance = 1.0f) {
         const ref::Rgb raw{d.fin[i].r - d.input[i].r, d.fin[i].g - d.input[i].g, d.fin[i].b - d.input[i].b};
         ref::Rgb delta = ref::colorDelta(d.base[i], raw, color, luminance, hdr);
         delta = shape.neutral() ? delta : ref::shapeDelta(d.base[i], delta, shape, hdr);
         delta = {delta.r * total, delta.g * total, delta.b * total};
         if (!shape.neutral() && (shape.maxBrighten > 0 || shape.maxDarken > 0)) delta = ref::capDelta(d.base[i], delta, shape, hdr);
+        if (hdr) {
+            // Since the engine release 2.2.5 an HDR picture is kept safe in BT.2020 (shadowSafeHdr2020), and what
+            // would leave BT.2020 is brought back to its edge.
+            const ref::Rgb base = d.base[i];
+            if (delta.r == 0 && delta.g == 0 && delta.b == 0) return base;
+            const ref::Rgb b20 = to2020(base), raw20 = to2020(raw), req20 = to2020(delta);
+            const ref::Rgb safe{std::max(0.0f, shadowSafeHdr(b20.r, raw20.r, req20.r)), std::max(0.0f, shadowSafeHdr(b20.g, raw20.g, req20.g)), std::max(0.0f, shadowSafeHdr(b20.b, raw20.b, req20.b))};
+            const ref::Rgb back = to709({safe.r - b20.r, safe.g - b20.g, safe.b - b20.b});
+            ref::Rgb r{base.r + back.r, base.g + back.g, base.b + back.b};
+            const ref::Rgb r20 = to2020(r);
+            if (r20.r < 0 || r20.g < 0 || r20.b < 0) r = to709({std::max(0.0f, r20.r), std::max(0.0f, r20.g), std::max(0.0f, r20.b)});
+            return r;
+        }
         ref::Rgb r{shadowSafe(d.base[i].r, raw.r, delta.r), shadowSafe(d.base[i].g, raw.g, delta.g), shadowSafe(d.base[i].b, raw.b, delta.b)};
-        if (!hdr) r = {std::max(0.0f, r.r), std::max(0.0f, r.g), std::max(0.0f, r.b)};
+        r = {std::max(0.0f, r.r), std::max(0.0f, r.g), std::max(0.0f, r.b)};
         return r;
     };
     auto worst = [&](const Data& d, float total, const PushEnhanceShape& shape, bool hdr, const std::vector<ref::Rgb>& got, float color = 1.0f, float luminance = 1.0f) {
@@ -2159,6 +2187,378 @@ void testPushFlowRuntime(Gpu& gpu, const wchar_t* dir, bool strict) {
     checkOr(!pushflow::crashedLastTime(), "pushflow: the crash marker is gone after a normal close");
 }
 
+// PushFPS Crosshair Hold (pipeline/PushOverlay.h): the three shaders against the rule in plain C++, step by
+// step and pixel by pixel. A picture panned under the reticle measured on real frames (three strokes, about
+// half see-through, with a dark outline): at 2160 lines, where the rule's numbers are the ones it was found
+// with (strokes four pixels thick, 20 pixels a frame), and at 1080 lines, where every number is halved. The
+// picture is narrow: only the zone round the centre matters.
+void testOverlayAt(Gpu& gpu, const uint32_t H) {
+    namespace ov = pipeline::overlay;
+    constexpr DXGI_FORMAT F = DXGI_FORMAT_R8G8B8A8_UNORM;
+    constexpr uint32_t W = 640;
+    const int unit = int(H) / 1080;         // 2 at 2160 lines, 1 at 1080
+    const std::string at = "crosshair hold at " + std::to_string(H) + " lines";
+    const ov::Zone zone = ov::zoneFor(W, H); const ov::Rule rule = ov::ruleFor(H);
+    const int Z = int(zone.size);
+    check(Z == 200 * unit / 16 * 16 && zone.x == (W - uint32_t(Z)) / 2 && zone.y == (H - uint32_t(Z)) / 2, at + ": the zone round the centre, in whole blocks (" + std::to_string(Z) + ")");
+    auto* device = gpu.device.Get();
+    Plane real[2]{{pipeline::makeTexture(device, W, H, F, true), F, W, H, 4}, {pipeline::makeTexture(device, W, H, F, true), F, W, H, 4}};
+    Plane generated{pipeline::makeTexture(device, W, H, F, true), F, W, H, 4};
+    check(real[0].texture && real[1].texture && generated.texture, "crosshair hold: textures created");
+    pipeline::PushOverlayPass pass;
+    check(pass.initialize(device, W, H, F, 0), "crosshair hold: the pass is created");
+    pass.setSampleEvery(1);     // what it says it holds is checked against every frame's mask
+    pipeline::DescriptorStager stager;
+    check(stager.initialize(device, 256), "crosshair hold: staging heap");
+    ID3D12Resource* reals[2] = {real[0].texture.Get(), real[1].texture.Get()};
+    ID3D12Resource* gens[1] = {generated.texture.Get()};
+    pass.createViews(device, stager, reals, gens, 1);
+    check(pass.composes(0) && pass.input(0) && pass.input(1), "crosshair hold: the generated frame can be written and both input frames exist");
+    Plane input[2]{{ComPtr<ID3D12Resource>(pass.input(0)), F, W, H, 4}, {ComPtr<ID3D12Resource>(pass.input(1)), F, W, H, 4}};
+    Plane mask[2]{{ComPtr<ID3D12Resource>(pass.maskTexture(0)), DXGI_FORMAT_R16_FLOAT, zone.size, zone.size, 2},
+                  {ComPtr<ID3D12Resource>(pass.maskTexture(1)), DXGI_FORMAT_R16_FLOAT, zone.size, zone.size, 2}};
+    Plane counts{ComPtr<ID3D12Resource>(pass.countTexture()), DXGI_FORMAT_R16G16B16A16_FLOAT, zone.size, zone.size, 8};
+    // The world: smooth noise in whole numbers, so that every machine draws the same picture.
+    const auto lattice = [](int x, int y, uint32_t salt) { uint32_t h = uint32_t(x) * 374761393u + uint32_t(y) * 668265263u + salt * 2246822519u; h = (h ^ (h >> 13)) * 1274126177u; return int((h ^ (h >> 16)) & 255); };
+    const auto world = [&](int x, int y) {
+        int sum = 0, weight = 0;
+        for (int level = 0; level < 4; ++level) {
+            const int cell = 48 >> level, w = 8 >> level;       // cells of 48, 24, 12, 6 pixels
+            const int ix = x >= 0 ? x / cell : -((-x + cell - 1) / cell), iy = y / cell, fx = x - ix * cell, fy = y - iy * cell;
+            const int a = lattice(ix, iy, level), b = lattice(ix + 1, iy, level), c = lattice(ix, iy + 1, level), d = lattice(ix + 1, iy + 1, level);
+            sum += w * (((a * (cell - fx) + b * fx) * (cell - fy) + (c * (cell - fx) + d * fx) * fy) / (cell * cell)); weight += w;
+        }
+        return 40 + (sum / weight) * 130 / 255;                  // 40..170
+    };
+    struct Stroke { int y0, y1, x0, x1; };
+    const int cx = int(W) / 2, cy = int(H) / 2;
+    const Stroke strokes[3] = {{cy - 6 * unit, cy - 4 * unit, cx - 18 * unit, cx - 6 * unit}, {cy - 6 * unit, cy - 4 * unit, cx + 6 * unit, cx + 18 * unit},
+                               {cy, cy + 10 * unit, cx - unit, cx + unit}};
+    const auto reticleAt = [&](int x, int y) {                   // 0 nothing, 1 outline, 2 core
+        int kind = 0;
+        for (const auto& s : strokes) {
+            if (x >= s.x0 && x < s.x1 && y >= s.y0 && y < s.y1) return 2;
+            if (x >= s.x0 - 1 && x < s.x1 + 1 && y >= s.y0 - 1 && y < s.y1 + 1) kind = 1;
+        }
+        return kind;
+    };
+    const auto picture = [&](int shift, bool withReticle) {
+        std::vector<uint8_t> px(size_t(W) * H * 4);
+        for (uint32_t y = 0; y < H; ++y)
+            for (uint32_t x = 0; x < W; ++x) {
+                int v = world(int(x) - shift, int(y));
+                if (withReticle) { const int k = reticleAt(int(x), int(y)); if (k == 2) v = (v * 48 + 220 * 52) / 100; else if (k == 1) v = v * 33 / 100; }
+                uint8_t* p = px.data() + (size_t(y) * W + x) * 4; p[0] = p[1] = p[2] = uint8_t(v); p[3] = 255;
+            }
+        return px;
+    };
+    // The third picture: it stands still but for a band across the lower part of the zone, which pans; a bright bar
+    // stands still far above the band, and a dot with an outline stands still inside it. The bar is scenery (nothing
+    // moves near it), the dot is a crosshair, and it is too wide to be a bar: it is found by its outline and its
+    // inside goes with it.
+    const int bandTop = int(zone.y) + Z * 6 / 10, bandBottom = int(zone.y) + Z * 85 / 100;
+    const int barY = int(zone.y) + Z * 15 / 100, barX0 = int(zone.x) + Z * 4 / 10, barX1 = int(zone.x) + Z / 2;
+    const int dotX = int(zone.x) + Z / 2, dotY = int(zone.y) + Z * 72 / 100;
+    const auto dotAt = [&](int x, int y) {                       // 0 nothing, 1 outline, 2 core (twice the distance from its middle, squared)
+        const int dx = 2 * (x - dotX) + 1, dy = 2 * (y - dotY) + 1, q = dx * dx + dy * dy;
+        return q <= (6 * unit) * (6 * unit) ? 2 : q <= (8 * unit) * (8 * unit) ? 1 : 0;
+    };
+    const auto barAtPixel = [&](int x, int y) { return y >= barY && y < barY + 2 * unit && x >= barX0 && x < barX1; };
+    const auto bandFrame = [&](int shift) {
+        std::vector<uint8_t> px(size_t(W) * H * 4);
+        for (uint32_t y = 0; y < H; ++y)
+            for (uint32_t x = 0; x < W; ++x) {
+                int v = world(int(y) >= bandTop && int(y) < bandBottom ? int(x) - shift : int(x), int(y));
+                if (barAtPixel(int(x), int(y))) v = 235;
+                const int k = dotAt(int(x), int(y)); if (k == 2) v = 235; else if (k == 1) v = v * 30 / 100;
+                uint8_t* p = px.data() + (size_t(y) * W + x) * 4; p[0] = p[1] = p[2] = uint8_t(v); p[3] = 255;
+            }
+        return px;
+    };
+    const auto zoneOf = [&](const std::vector<uint8_t>& px) {
+        ov::Picture p(Z);
+        for (int y = 0; y < Z; ++y)
+            for (int x = 0; x < Z; ++x) {
+                const uint8_t* q = px.data() + (size_t(zone.y + y) * W + zone.x + x) * 4;
+                p.at(x, y) = {q[0] / 255.0f, q[1] / 255.0f, q[2] / 255.0f};
+            }
+        return p;
+    };
+    const auto toByte = [](float v) { return int(std::floor(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f)); };
+    pipeline::StateTracker states;
+    struct Seen { std::vector<uint8_t> input; std::vector<float> mask, count; };
+    const auto realFrame = [&](unsigned parity, const std::vector<uint8_t>& px, bool reset, Seen& seen) {
+        gpu.begin();
+        auto up = recordFill(gpu, real[parity], px, states.get(real[parity].texture.Get()), D3D12_RESOURCE_STATE_COMMON);
+        states.set(real[parity].texture.Get(), D3D12_RESOURCE_STATE_COMMON);
+        const bool ok = pass.update(gpu.list.Get(), states, parity, reset);
+        auto ri = recordRead(gpu, input[parity], states.get(input[parity].texture.Get()));
+        auto rm = recordRead(gpu, mask[parity], states.get(mask[parity].texture.Get()));
+        auto rc = recordRead(gpu, counts, states.get(counts.texture.Get()));
+        if (!ok || !gpu.submitAndWait()) return false;
+        seen.input = mapRead(input[parity], ri.Get());
+        const auto m = mapRead(mask[parity], rm.Get()), c = mapRead(counts, rc.Get());
+        seen.mask.resize(size_t(Z) * Z); seen.count.resize(size_t(Z) * Z * 4);
+        for (size_t i = 0; i < seen.mask.size(); ++i) seen.mask[i] = halfToFloat(uint16_t(m[i * 2] | (m[i * 2 + 1] << 8)));
+        for (size_t i = 0; i < seen.count.size(); ++i) seen.count[i] = halfToFloat(uint16_t(c[i * 2] | (c[i * 2 + 1] << 8)));
+        return true;
+    };
+    const auto generatedFrame = [&](unsigned parity, float t, const std::vector<uint8_t>& made, std::vector<uint8_t>& out) {
+        gpu.begin();
+        auto up = recordFill(gpu, generated, made, states.get(generated.texture.Get()), D3D12_RESOURCE_STATE_COMMON);
+        states.set(generated.texture.Get(), D3D12_RESOURCE_STATE_COMMON);
+        const bool ok = pass.compose(gpu.list.Get(), states, 0, parity, t);
+        auto rb = recordRead(gpu, generated, states.get(generated.texture.Get()));
+        if (!ok || !gpu.submitAndWait()) return false;
+        out = mapRead(generated, rb.Get());
+        return true;
+    };
+    // What frame generation "made": any picture will do to compare the two; this one is unlike both real frames.
+    std::vector<uint8_t> made(size_t(W) * H * 4);
+    for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) { uint8_t* p = made.data() + (size_t(y) * W + x) * 4; p[0] = p[1] = p[2] = uint8_t(60 + lattice(int(x) / 3, int(y) / 3, 9u) / 3); p[3] = 255; }
+
+    for (int pass_ = 0; pass_ < 3; ++pass_) {
+        const bool withReticle = pass_ == 0, band = pass_ == 2;
+        const std::string name = std::to_string(H) + " lines, " + (withReticle ? "a reticle over a moving picture" : band ? "a band that moves, a bar far from it and a dot in it" : "a moving picture alone");
+        size_t barMarked = 0, dotMarked = 0, dotPixels = 0;
+        ov::State state(Z);
+        std::vector<uint8_t> beforePx; ov::Picture beforeFilled; ov::Plane beforeMask(Z);
+        size_t maskWrong = 0, countWrong = 0, fillWrong = 0, outsideTouched = 0, composeWrong = 0, composeOutside = 0, held = 0, composed = 0, saidWrong = 0;
+        int firstHeld = -1; bool ran = true;
+        for (int k = 0; k < 9 && ran; ++k) {
+            const unsigned parity = unsigned(k & 1);
+            const std::vector<uint8_t> px = band ? bandFrame(10 * unit * k) : picture(10 * unit * k, withReticle);
+            Seen seen;
+            ran = realFrame(parity, px, k == 0, seen);
+            if (!ran) break;
+            const ov::Picture frame = zoneOf(px);
+            const ov::Plane expected = ov::step(state, ov::lumaPlane(frame, 0), rule);
+            const ov::Picture filled = ov::fill(frame, expected, rule);
+            size_t marked = 0;
+            for (int y = 0; y < Z; ++y)
+                for (int x = 0; x < Z; ++x) {
+                    const size_t i = size_t(y) * Z + x;
+                    maskWrong += (seen.mask[i] > 0.5f) != (expected.at(x, y) > 0);
+                    marked += expected.at(x, y) > 0;
+                    for (int kind = 0; kind < ov::kKinds; ++kind) countWrong += seen.count[i * 4 + kind] != state.count[kind].at(x, y);
+                    const uint8_t* got = seen.input.data() + (size_t(zone.y + y) * W + zone.x + x) * 4;
+                    const ov::Colour& want = filled.at(x, y);
+                    fillWrong += std::abs(int(got[0]) - toByte(want.r)) > 1 || std::abs(int(got[1]) - toByte(want.g)) > 1 || std::abs(int(got[2]) - toByte(want.b)) > 1;
+                }
+            for (uint32_t y = 0; y < H; ++y)
+                for (uint32_t x = 0; x < W; ++x) {
+                    const bool inZone = x >= zone.x && x < zone.x + zone.size && y >= zone.y && y < zone.y + zone.size;
+                    const size_t i = (size_t(y) * W + x) * 4;
+                    if (!inZone) outsideTouched += std::memcmp(seen.input.data() + i, px.data() + i, 4) != 0;
+                }
+            // What the pass itself says it holds (the figure the interface and the log show) is this frame's mask.
+            pass.harvest();
+            saidWrong += size_t(pass.maskedPixels()) != marked;
+            if (marked > size_t(60 * unit * unit) && firstHeld < 0) firstHeld = k;
+            if (band) {
+                dotMarked = 0; dotPixels = 0;
+                for (int y = 0; y < Z; ++y)
+                    for (int x = 0; x < Z; ++x) {
+                        const int X = int(zone.x) + x, Y = int(zone.y) + y; const bool dot = dotAt(X, Y) != 0;
+                        dotPixels += dot;
+                        if (!(expected.at(x, y) > 0)) continue;
+                        dotMarked += dot;
+                        barMarked += Y >= barY - 6 && Y < barY + 2 * unit + 6 && X >= barX0 - 6 && X < barX1 + 6;
+                    }
+            }
+            held = std::max(held, marked);
+            if (k >= 1) {       // a generated frame between the frame before and this one
+                const float t = k == 6 ? 1.0f / 3.0f : 0.5f;
+                std::vector<uint8_t> out;
+                ran = generatedFrame(parity, t, made, out);
+                if (!ran) break;
+                const ov::Picture a = zoneOf(beforePx), g = zoneOf(made), fb = zoneOf(seen.input);
+                for (uint32_t y = 0; y < H; ++y)
+                    for (uint32_t x = 0; x < W; ++x) {
+                        const size_t i = (size_t(y) * W + x) * 4;
+                        const bool inZone = x >= zone.x && x < zone.x + zone.size && y >= zone.y && y < zone.y + zone.size;
+                        const int zx = int(x) - int(zone.x), zy = int(y) - int(zone.y);
+                        const bool masked = inZone && (beforeMask.at(zx, zy) > 0 || expected.at(zx, zy) > 0);
+                        if (!masked) { composeOutside += std::memcmp(out.data() + i, made.data() + i, 4) != 0; continue; }
+                        const ov::Colour want = ov::composeAt(a, frame, beforeFilled, fb, g, beforeMask, expected, zx, zy, t);
+                        ++composed;
+                        composeWrong += std::abs(int(out[i]) - toByte(want.r)) > 1 || std::abs(int(out[i + 1]) - toByte(want.g)) > 1 || std::abs(int(out[i + 2]) - toByte(want.b)) > 1 || out[i + 3] != made[i + 3];
+                    }
+            }
+            beforePx = px; beforeFilled = zoneOf(seen.input); beforeMask = expected;
+        }
+        std::printf("INFO crosshair hold, %s: held from frame %d, %zu pixels marked at most, %zu composed; differences from the rule in plain C++: mask %zu, counts %zu, fill %zu, compose %zu; touched outside: input %zu, generated %zu\n",
+                    name.c_str(), firstHeld, held, composed, maskWrong, countWrong, fillWrong, composeWrong, outsideTouched, composeOutside);
+        check(ran, std::string("crosshair hold, ") + name + ": every step runs");
+        check(maskWrong == 0, std::string("crosshair hold, ") + name + ": the shaders mark every pixel as the rule in plain C++ does");
+        check(countWrong == 0, std::string("crosshair hold, ") + name + ": and count every pixel as it does");
+        check(fillWrong == 0, std::string("crosshair hold, ") + name + ": the frame frame generation gets is filled as the rule fills it");
+        check(outsideTouched == 0, std::string("crosshair hold, ") + name + ": outside the zone that frame is the real frame, bit for bit");
+        check(composeWrong == 0, std::string("crosshair hold, ") + name + ": the generated frame is composed as the rule composes it");
+        check(composeOutside == 0, std::string("crosshair hold, ") + name + ": no pixel outside the mask is touched in the generated frame");
+        check(saidWrong == 0, std::string("crosshair hold, ") + name + ": the pass's own count of what it holds is the mask's, frame for frame (" + std::to_string(saidWrong) + " frames differ)");
+        if (withReticle) {
+            check(firstHeld == 4, at + ": the reticle is held once it has stood for four counted frames (frame " + std::to_string(firstHeld) + ")");
+            check(held > size_t(150 * unit * unit) && composed > size_t(150 * unit * unit), at + ": all of it, and it is laid back over the generated frame");
+        } else if (band) {
+            std::printf("INFO crosshair hold, %s: the dot %zu of %zu px, the bar %zu px\n", name.c_str(), dotMarked, dotPixels, barMarked);
+            check(barMarked == 0, at + ": a bar that stands still far from what moves is never marked");
+            check(firstHeld == 4 && dotPixels > 0 && dotMarked == dotPixels, at + ": a dot with an outline inside what moves is taken out whole, its inside with its outline");
+        } else {
+            check(held == 0 && composed == 0, at + ": a moving picture without an overlay is never marked, filled or composed");
+        }
+    }
+}
+// PushFPS Subtitle Hold: the same shaders in a rectangular zone along the bottom, filling the input of a Crosshair
+// Hold pass it shares. A line of text stands still while the world scrolls down under it; the shaders must mark,
+// count, fill and compose every pixel of the band as the rule in plain C++ does, and leave everything else alone.
+void testSubtitleBand(Gpu& gpu) {
+    namespace ov = pipeline::overlay;
+    constexpr DXGI_FORMAT F = DXGI_FORMAT_R8G8B8A8_UNORM;
+    constexpr uint32_t W = 640, H = 1080;
+    const ov::Zone zone = ov::subtitleZoneFor(W, H); const ov::Rule rule = ov::ruleFor(H);
+    const int ZW = int(zone.w), ZH = int(zone.h);
+    check(ZW == 400 && ZH == 192 && zone.x == 120 && zone.y + zone.h <= H, "subtitle hold: the band at the bottom (" + std::to_string(ZW) + "x" + std::to_string(ZH) + ")");
+    auto* device = gpu.device.Get();
+    Plane real[2]{{pipeline::makeTexture(device, W, H, F, true), F, W, H, 4}, {pipeline::makeTexture(device, W, H, F, true), F, W, H, 4}};
+    Plane generated{pipeline::makeTexture(device, W, H, F, true), F, W, H, 4};
+    pipeline::PushOverlayPass owner, band;
+    check(owner.initialize(device, W, H, F, 0), "subtitle hold: the crosshair pass whose input it shares");
+    check(band.initialize(device, W, H, F, 0, &zone, &owner, "subtitle-hold"), "subtitle hold: the pass is created in the band");
+    check(band.input(0) == owner.input(0) && band.input(1) == owner.input(1), "subtitle hold: it fills the same two frames");
+    pipeline::DescriptorStager stager;
+    check(stager.initialize(device, 512), "subtitle hold: staging heap");
+    ID3D12Resource* reals[2] = {real[0].texture.Get(), real[1].texture.Get()};
+    ID3D12Resource* gens[1] = {generated.texture.Get()};
+    owner.createViews(device, stager, reals, gens, 1);
+    band.createViews(device, stager, reals, gens, 1);
+    Plane input[2]{{ComPtr<ID3D12Resource>(band.input(0)), F, W, H, 4}, {ComPtr<ID3D12Resource>(band.input(1)), F, W, H, 4}};
+    Plane mask[2]{{ComPtr<ID3D12Resource>(band.maskTexture(0)), DXGI_FORMAT_R16_FLOAT, zone.w, zone.h, 2},
+                  {ComPtr<ID3D12Resource>(band.maskTexture(1)), DXGI_FORMAT_R16_FLOAT, zone.w, zone.h, 2}};
+    const auto lattice = [](int x, int y, uint32_t salt) { uint32_t h = uint32_t(x) * 374761393u + uint32_t(y) * 668265263u + salt * 2246822519u; h = (h ^ (h >> 13)) * 1274126177u; return int((h ^ (h >> 16)) & 255); };
+    const auto world = [&](int x, int y) {
+        int sum = 0, weight = 0;
+        for (int level = 0; level < 4; ++level) {
+            const int cell = 48 >> level, w = 8 >> level;
+            const int ix = x / cell, iy = y >= 0 ? y / cell : -((-y + cell - 1) / cell), fx = x - ix * cell, fy = y - iy * cell;
+            const int a = lattice(ix, iy, level), b = lattice(ix + 1, iy, level), c = lattice(ix, iy + 1, level), d = lattice(ix + 1, iy + 1, level);
+            sum += w * (((a * (cell - fx) + b * fx) * (cell - fy) + (c * (cell - fx) + d * fx) * fy) / (cell * cell)); weight += w;
+        }
+        return 40 + (sum / weight) * 130 / 255;
+    };
+    // Letters: three strokes of 2 px, 14 px high, 20 px apart, white with a dark outline, in the band's middle row.
+    const int textY = int(zone.y) + ZH / 2 - 7;
+    const auto textAt = [&](int x, int y) {
+        int kind = 0;
+        for (int letter = 0; letter < 14; ++letter) {
+            const int lx = int(zone.x) + 40 + letter * 22;
+            const int q[3][4] = {{lx, textY, lx + 2, textY + 14}, {lx, textY, lx + 10, textY + 2}, {lx + 8, textY + 6, lx + 10, textY + 14}};
+            for (const auto& r : q) {
+                if (x >= r[0] && x < r[2] && y >= r[1] && y < r[3]) return 2;
+                if (x >= r[0] - 1 && x < r[2] + 1 && y >= r[1] - 1 && y < r[3] + 1) kind = 1;
+            }
+        }
+        return kind;
+    };
+    const auto picture = [&](int shift) {
+        std::vector<uint8_t> px(size_t(W) * H * 4);
+        for (uint32_t y = 0; y < H; ++y)
+            for (uint32_t x = 0; x < W; ++x) {
+                int v = world(int(x), int(y) - shift);
+                const int k = textAt(int(x), int(y)); if (k == 2) v = 240; else if (k == 1) v = v * 25 / 100;
+                uint8_t* p = px.data() + (size_t(y) * W + x) * 4; p[0] = p[1] = p[2] = uint8_t(v); p[3] = 255;
+            }
+        return px;
+    };
+    const auto zoneOf = [&](const std::vector<uint8_t>& px) {
+        ov::Picture p(ZW, ZH);
+        for (int y = 0; y < ZH; ++y)
+            for (int x = 0; x < ZW; ++x) {
+                const uint8_t* q = px.data() + (size_t(zone.y + y) * W + zone.x + x) * 4;
+                p.at(x, y) = {q[0] / 255.0f, q[1] / 255.0f, q[2] / 255.0f};
+            }
+        return p;
+    };
+    const auto toByte = [](float v) { return int(std::floor(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f)); };
+    std::vector<uint8_t> made(size_t(W) * H * 4);
+    for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x) { uint8_t* p = made.data() + (size_t(y) * W + x) * 4; p[0] = p[1] = p[2] = uint8_t(60 + lattice(int(x) / 3, int(y) / 3, 9u) / 3); p[3] = 255; }
+    pipeline::StateTracker states;
+    ov::State state(ZW, ZH);
+    std::vector<uint8_t> beforePx; ov::Picture beforeFilled; ov::Plane beforeMask(ZW, ZH, 0.0f);
+    size_t maskWrong = 0, fillWrong = 0, outsideTouched = 0, composeWrong = 0, composeOutside = 0, held = 0, textPixels = 0;
+    bool ran = true;
+    for (uint32_t y = zone.y; y < zone.y + zone.h; ++y) for (uint32_t x = zone.x; x < zone.x + zone.w; ++x) textPixels += textAt(int(x), int(y)) == 2;
+    for (int k = 0; k < 9 && ran; ++k) {
+        const unsigned parity = unsigned(k & 1);
+        const auto px = picture(6 * k);
+        gpu.begin();
+        auto up = recordFill(gpu, real[parity], px, states.get(real[parity].texture.Get()), D3D12_RESOURCE_STATE_COMMON);
+        states.set(real[parity].texture.Get(), D3D12_RESOURCE_STATE_COMMON);
+        ran = owner.update(gpu.list.Get(), states, parity, k == 0) && band.update(gpu.list.Get(), states, parity, k == 0);
+        auto ri = recordRead(gpu, input[parity], states.get(input[parity].texture.Get()));
+        auto rm = recordRead(gpu, mask[parity], states.get(mask[parity].texture.Get()));
+        if (!ran || !gpu.submitAndWait()) { ran = false; break; }
+        const auto in = mapRead(input[parity], ri.Get()); const auto m = mapRead(mask[parity], rm.Get());
+        const ov::Picture frame = zoneOf(px);
+        const ov::Plane expected = ov::step(state, ov::lumaPlane(frame, 0), rule);
+        const ov::Picture filled = ov::fill(frame, expected, rule);
+        size_t textHeld = 0;
+        for (int y = 0; y < ZH; ++y)
+            for (int x = 0; x < ZW; ++x) {
+                const size_t i = size_t(y) * ZW + x;
+                const float got = halfToFloat(uint16_t(m[i * 2] | (m[i * 2 + 1] << 8)));
+                maskWrong += (got > 0.5f) != (expected.at(x, y) > 0);
+                textHeld += expected.at(x, y) > 0 && textAt(int(zone.x) + x, int(zone.y) + y) == 2;
+                const uint8_t* g = in.data() + (size_t(zone.y + y) * W + zone.x + x) * 4;
+                const ov::Colour& want = filled.at(x, y);
+                fillWrong += std::abs(int(g[0]) - toByte(want.r)) > 1 || std::abs(int(g[1]) - toByte(want.g)) > 1 || std::abs(int(g[2]) - toByte(want.b)) > 1;
+            }
+        held = std::max(held, textHeld);
+        for (uint32_t y = 0; y < H; ++y)
+            for (uint32_t x = 0; x < W; ++x) {
+                const bool inBand = x >= zone.x && x < zone.x + zone.w && y >= zone.y && y < zone.y + zone.h;
+                const size_t i = (size_t(y) * W + x) * 4;
+                if (!inBand) outsideTouched += std::memcmp(in.data() + i, px.data() + i, 4) != 0;
+            }
+        if (k >= 1) {
+            gpu.begin();
+            auto ug = recordFill(gpu, generated, made, states.get(generated.texture.Get()), D3D12_RESOURCE_STATE_COMMON);
+            states.set(generated.texture.Get(), D3D12_RESOURCE_STATE_COMMON);
+            ran = band.compose(gpu.list.Get(), states, 0, parity, 0.5f);
+            auto rb = recordRead(gpu, generated, states.get(generated.texture.Get()));
+            if (!ran || !gpu.submitAndWait()) { ran = false; break; }
+            const auto out = mapRead(generated, rb.Get());
+            const ov::Picture a = zoneOf(beforePx), g = zoneOf(made), fb = zoneOf(in);
+            for (uint32_t y = 0; y < H; ++y)
+                for (uint32_t x = 0; x < W; ++x) {
+                    const size_t i = (size_t(y) * W + x) * 4;
+                    const bool inBand = x >= zone.x && x < zone.x + zone.w && y >= zone.y && y < zone.y + zone.h;
+                    const int zx = int(x) - int(zone.x), zy = int(y) - int(zone.y);
+                    const bool masked = inBand && (beforeMask.at(zx, zy) > 0 || expected.at(zx, zy) > 0);
+                    if (!masked) { composeOutside += std::memcmp(out.data() + i, made.data() + i, 4) != 0; continue; }
+                    const ov::Colour want = ov::composeAt(a, frame, beforeFilled, fb, g, beforeMask, expected, zx, zy, 0.5f);
+                    composeWrong += std::abs(int(out[i]) - toByte(want.r)) > 1 || std::abs(int(out[i + 1]) - toByte(want.g)) > 1 || std::abs(int(out[i + 2]) - toByte(want.b)) > 1;
+                }
+        }
+        beforePx = px; beforeFilled = zoneOf(in); beforeMask = expected;
+    }
+    std::printf("INFO subtitle hold: %zu of %zu text pixels held at most; differences from the rule in plain C++: mask %zu, fill %zu, compose %zu; touched outside: input %zu, generated %zu\n",
+                held, textPixels, maskWrong, fillWrong, composeWrong, outsideTouched, composeOutside);
+    check(ran, "subtitle hold: every step runs, after the crosshair pass whose frame it shares");
+    check(maskWrong == 0, "subtitle hold: the shaders mark every pixel of the band as the rule in plain C++ does");
+    check(fillWrong == 0, "subtitle hold: the shared frame is filled in the band as the rule fills it");
+    check(outsideTouched == 0, "subtitle hold: outside the band the shared frame is the real frame (the crosshair pass found nothing)");
+    check(composeWrong == 0 && composeOutside == 0, "subtitle hold: the generated frame is composed as the rule composes it, and nothing else touched");
+    check(held * 10 >= textPixels * 9, "subtitle hold: the line of text is held");
+}
+void testOverlay(Gpu& gpu) {
+    testOverlayAt(gpu, 2160);
+    testOverlayAt(gpu, 1080);
+    testSubtitleBand(gpu);
+    pipeline::PushOverlayPass tiny;
+    check(!tiny.initialize(gpu.device.Get(), 160, 90, DXGI_FORMAT_R8G8B8A8_UNORM, 0), "crosshair hold: a picture too small for a zone gets no pass");
+}
+
 int main() {
     Gpu gpu;
     if (!gpu.create()) { std::printf("FAIL no D3D12 device\n"); return 1; }
@@ -2186,6 +2586,7 @@ int main() {
     testHudSampler(gpu);
     testHudLock(gpu);
     testHudStill(gpu);
+    testOverlay(gpu);
     testAmbient(gpu);
     testEnhanceShape(gpu);
     testPushFlowSizes();

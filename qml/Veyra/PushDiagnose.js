@@ -72,8 +72,17 @@ function findings(s) {
     if (fgOn && !own && idle === 0 && m >= 2 && real >= 10 && gen >= 0) {
         var want = wantedOutput(real, m, num(s.outputCap, 0), num(s.refreshHz, 0))
         var expected = want - real
-        if (expected >= 10 && gen < expected * kBehind)
+        if (expected >= 10 && gen < expected * kBehind) {
             out.push({ id: "fg-behind", level: "problem", shown: Math.round(real + gen), wanted: Math.round(want) })
+            // 4.4.5: FSR is given motion that PushFPS estimates from the picture first (optical flow). On a card
+            // that is behind, that estimate can be made cheaper: its "performance" level, and at half the width
+            // and height where the estimate is AMD's. Offered only while the card is behind, never switched.
+            if ((s.method === "fsr3" || s.method === "fsr4") && s.motionFlow === true) {
+                var quality = Math.round(num(s.flowQuality, -1))
+                var half = s.flowHalfPossible === true && s.flowHalf === false
+                if (quality >= 1 || half) out.push({ id: "fsr-lighter", level: "try", quality: quality, half: half })
+            }
+        }
     }
 
     // "Keep the HUD sharp" puts the older frame's pixels over parts of generated frames while the camera moves.
@@ -129,6 +138,20 @@ function findings(s) {
     // No sound input is chosen and the card's own was found.
     if (s.kind === "capture" && Math.round(num(s.audioChoice, 0)) === -1 && Math.round(num(s.audioSuggestion, -1)) !== -1)
         out.push({ id: "no-sound", level: "better" })
+
+    // Latency (4.5.1). Each is offered with its price, never switched.
+    // The desktop composes the picture (a window, not full screen): about one refresh more before it is seen.
+    if (Math.round(num(s.displayPath, -1)) === 0 && s.fullscreen !== true)
+        out.push({ id: "latency-composed", level: "try" })
+    // The short queue (NVIDIA's low latency, or PushFPS's low queue on other cards) is off.
+    if (s.lowLatencyKnown === true && s.lowLatencyOn !== true)
+        out.push({ id: "latency-queue", level: "try", nvidia: s.nvidiaLatency === true })
+    // Frame Pacing Repair re-times frames, up to one capture refresh later.
+    if (fgOn && s.pacingRepair === true) out.push({ id: "latency-pacing-repair", level: "try" })
+    // Every frame waits for a refresh of a screen without a variable refresh rate, and the refreshes are far
+    // apart: up to a whole refresh more. Above 75 Hz the wait is short enough not to name.
+    if (s.vsync === true && s.vrr !== true && hz >= 1 && hz <= 75)
+        out.push({ id: "latency-vsync", level: "try", hz: Math.round(hz), ms: Math.round(1000 / hz) })
 
     return out
 }

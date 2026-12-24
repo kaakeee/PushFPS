@@ -106,6 +106,13 @@ public:
         if(sequence&&!nextSequence_)nextSequence_=sequence;
         const bool beforeDue=sequence?sequence<nextSequence_:pts+transportInterval/4<next_;
         if(beforeDue){
+            // (Engine release 2.2.5: after a still picture was held, motion that resumes before the due sample is
+            // taken at once and the grid starts again on it.)
+            if(holding_&&picture&&!repeat){
+                holding_=false;waiting_=false;shift_=false;secondCopies_=0;
+                next_=pts+transportInterval*2;nextSequence_=sequence?sequence+2:0;
+                ++grid_;kept(pts,picture,sequence);return true;
+            }
             if(!shift_||!picture||repeat||!adjacent)return false;
             // The first copy of the next picture: move the grid onto it.
             shift_=false;secondCopies_=0;next_=pts+transportInterval*2;nextSequence_=sequence?sequence+2:0;++shifts_;
@@ -160,6 +167,8 @@ private:
 }
 
 using veyra::engine::CaptureHalfRate;
+// The "original" 60 -> 30 mode: the same class with repeat skipping off.
+struct OriginalHalfRate : CaptureHalfRate { OriginalHalfRate() { setSkipRepeats(false); } };
 static int failures = 0;
 static void check(bool ok, const std::string& label) { std::printf("%s %s\n", ok ? "PASS" : "FAIL", label.c_str()); if (!ok) ++failures; }
 
@@ -261,6 +270,13 @@ int main() {
         for (const auto& s : all) same += decisions<release::CaptureHalfRate>(s) == decisions<CaptureHalfRate>(s);
         std::printf("INFO %d of %zu streams decided exactly as the engine release decides them\n", same, all.size());
         check(same == int(all.size()), "every stream is decided exactly as the engine release decides it");
+        // The original mode is the plain grid of 3.2.10 to 4.1.1, decision for decision, on every stream.
+        int plainSame = 0;
+        for (const auto& s : all) plainSame += decisions<before::CaptureHalfRate>(s) == decisions<OriginalHalfRate>(s);
+        std::printf("INFO %d of %zu streams decided by the original mode exactly as by the plain grid\n", plainSame, all.size());
+        check(plainSame == int(all.size()), "the original 60 -> 30 mode decides every stream exactly as the plain grid of 3.2.10 did");
+        // Switching modes resets the sampler; switching to the mode it has changes nothing.
+        CaptureHalfRate h; check(!h.setSkipRepeats(true) && h.skipRepeats() && h.setSkipRepeats(false) && !h.skipRepeats(), "switching between the modes");
     }
     // --- where nothing repeats a kept picture, the plain grid's decisions --------------------------------
     {

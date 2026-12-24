@@ -63,6 +63,21 @@ t.same(ids(good({ fgIdle: 3 })), ['fg-idle'], 'frame generation that shows nothi
 t.same(ids(good({ fgIdle: 1 })), [], 'nothing to add (a setting) is not a fault')
 t.same(find(good({ generatedFps: 50 }), 'fg-behind').shown, 80, 'half the generated frames missing: the card is behind')
 t.same(find(good({ generatedFps: 50 }), 'fg-behind').wanted, 120, 'and the target is said')
+
+// 4.4.5: FSR on a card that is behind is offered a cheaper motion estimate, and only then.
+const fsr = extra => good(Object.assign({ method: 'fsr3', generatedFps: 50, motionFlow: true, flowQuality: 1, flowHalfPossible: true, flowHalf: false }, extra || {}))
+t.same(ids(fsr()), ['fg-behind', 'fsr-lighter'], 'FSR behind with the standard estimate: the lighter one is offered')
+t.same(find(fsr(), 'fsr-lighter').quality, 1, 'with the level it is on')
+t.same(find(fsr(), 'fsr-lighter').half, true, 'and that half size is still open')
+t.same(ids(fsr({ method: 'fsr4' })), ['fg-behind', 'fsr-lighter'], 'the same for FSR 4')
+t.same(ids(fsr({ generatedFps: 90 })), [], 'a card that keeps up is offered nothing')
+t.same(ids(fsr({ flowQuality: 0, flowHalf: true })), ['fg-behind'], 'already on the lightest: nothing more to offer')
+t.same(find(fsr({ flowQuality: 0 }), 'fsr-lighter').half, true, 'performance level already, half size not yet: still offered')
+t.same(ids(fsr({ flowQuality: 0, flowHalfPossible: false })), ['fg-behind'], 'half size is AMD\'s estimate only')
+t.same(ids(fsr({ motionFlow: false })), ['fg-behind'], 'no motion estimate in use: nothing to make lighter')
+t.same(ids(fsr({ flowQuality: undefined, flowHalfPossible: undefined, flowHalf: undefined })), ['fg-behind'], 'settings nobody reported are never a finding')
+t.same(ids(good({ generatedFps: 50, motionFlow: true, flowQuality: 2, flowHalfPossible: true, flowHalf: false })), ['fg-behind'], 'never for NVIDIA VFG, which works its motion out itself')
+t.same(ids(fsr({ method: 'pushflow', pushFlowTier: 2 })), ['fg-behind'], 'nor for PushFlow')
 t.same(ids(good({ generatedFps: 80 })), [], 'a few frames short is not a finding')
 t.same(ids(good({ realFps: 4, generatedFps: 0 })), [], 'a still picture (a menu) is not judged')
 t.same(ids(good({ generatedFps: -1 })), [], 'no count of generated frames: not judged')
@@ -132,6 +147,19 @@ t.same(ids(good()), [], 'a state from before 4.2.1 (no screen, no upscaling fiel
         same = same && (ids(small({ pictureHeight: p, screenHeight: sc })).indexOf('upscale-off') >= 0) === U.gains(p, sc)
     t.check(same, 'Check my setup and the quick setup row agree on every size')
 }
+
+// 4.5.1: latency, each offered with its price.
+t.same(ids(good({ displayPath: 0 })), ['latency-composed'], 'a picture the desktop composes is offered full screen')
+t.same([ids(good({ displayPath: 0, fullscreen: true })), ids(good({ displayPath: 1 })), ids(good({ displayPath: 2 })), ids(good({ displayPath: null })), ids(good({ displayPath: '' }))], [[], [], [], [], []],
+       'not in full screen, not for an overlay or direct path, not for a path nobody reported')
+t.same(find(good({ lowLatencyKnown: true, lowLatencyOn: false, nvidiaLatency: true }), 'latency-queue'), { id: 'latency-queue', level: 'try', nvidia: true }, 'low latency off is offered on')
+t.same([ids(good({ lowLatencyKnown: true, lowLatencyOn: true })), ids(good({ lowLatencyKnown: false, lowLatencyOn: false }))], [[], []], 'not when it is on or not known')
+t.same(ids(good({ pacingRepair: true })), ['latency-pacing-repair'], 'Frame Pacing Repair on is named')
+t.same(ids(good({ pacingRepair: true, fgOn: false, generatedFps: null })).indexOf('latency-pacing-repair'), -1, 'not without frame generation')
+const sixty = extra => good(Object.assign({ refreshHz: 60, targetFps: 60, outputCap: 60, vrr: false, multiplier: 2, generatedFps: 30 }, extra || {}))
+t.same(find(sixty(), 'latency-vsync'), { id: 'latency-vsync', level: 'try', hz: 60, ms: 17 }, 'waiting for a 60 Hz refresh without VRR is offered off, with its cost')
+t.same([ids(sixty({ vrr: true })), ids(sixty({ vsync: false })), ids(good({ vrr: false }))].map(l => l.indexOf('latency-vsync')), [-1, -1, -1],
+       'not with VRR, not without the wait, not on a 120 Hz screen')
 
 t.same(D.mean([{ a: 10 }, { a: 20 }, { a: 'x' }, {}], 'a', -1), 15, 'values that are not numbers are left out')
 t.same(D.mean([], 'a', -1), -1, 'no samples: the fallback')

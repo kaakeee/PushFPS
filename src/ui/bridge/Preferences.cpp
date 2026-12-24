@@ -5,12 +5,14 @@
 #include "veyra/engine/PushAmbient.h"
 #include "veyra/engine/PushCompareLine.h"
 #include "veyra/engine/PushPresentScaling.h"
+#include "veyra/engine/PushMeasureClock.h"
 #include "veyra/Brand.h"
 
 #include <QJsonDocument>
 #include "veyra/sink/SoundProfile.h"
 #include "veyra/sink/PushAudioTrim.h"
 #include "veyra/pipeline/PushHudStill.h"
+#include "veyra/pipeline/PushOverlay.h"
 #include "veyra/pipeline/NisSettings.h"
 #include "veyra/pipeline/PushEnhanceShape.h"
 #include "veyra/pushflow/PushFlow2.h"
@@ -338,15 +340,20 @@ bool QmlPlayerBridge::setPreference(const QString& key, const QVariant& value) {
                                    // 设置 → 外观 → 启动音乐 and the music button (Main.qml); unset = off in PushFPS.
                                    "introMusic", "exclusionOverlay",
                                    // PushFPS: on-screen latency readout, fullscreen on connect, window on top.
-                                   "pushLatencyOverlay", "pushHudStill", "pushRecordAsk", "pushAutoFullscreen", "pushAlwaysOnTop", "pushSunset",
+                                   "pushLatencyOverlay", "pushHudStill", "pushCrosshairHold", "pushSubtitleHold", "pushVfgPerf", "pushHitchFill", "pushRecordAsk", "pushAutoFullscreen", "pushAlwaysOnTop", "pushSunset",
                                    // PushFPS ambient fill (engine/PushAmbient.h): the bars beside the picture.
                                    "pushAmbientFill",
                                    // PushFPS: the picture resized to the window with the fine path (engine/PushPresentScaling.h).
                                    "pushSharpScaling",
                                    // PushFPS 4.2.1: the split comparison with its sides swapped (engine/PushCompareLine.h).
                                    "pushCompareSwap",
+                                   // PushFPS: the measurement clock drawn into the frame (engine/PushMeasureClock.h), off unless switched on.
+                                   "pushMeasureClock",
                                    // PushFPS local control (ui/PushControl.h): off unless switched on.
                                    "pushControl",
+                                   // PushFPS Discord status (ui/PushDiscordPresence.h): off unless switched on; the game
+                                   // profile's name in it, shown unless switched off.
+                                   "pushDiscordPresence", "pushDiscordGame",
                                    // PushFPS: a vertical copy (1080 x 1920) recorded beside every recording.
                                    "pushRecordVerticalCopy",
                                    // PushFPS crop and resize: the switch, and whether recordings and streams follow.
@@ -359,6 +366,10 @@ bool QmlPlayerBridge::setPreference(const QString& key, const QVariant& value) {
                                    "pushGsyncChecked",
                                    // PushFPS: the first-run tour was shown (it offers itself once, on a new install).
                                    "pushTourSeen",
+                                   // PushFPS 4.3.1 (the new design): the navigation folded to its icons, the settings side of
+                                   // the home page and of Professional mode hidden, and Professional mode opened when a
+                                   // capture card connects from the home page (off unless set: the picture plays there).
+                                   "pushNavCollapsed", "pushSideCollapsed", "pushConnectToPro",
                                    // PushFPS going live: sound and microphone in the stream.
                                    "streamAudio", "streamMic",
                                    // PushFPS streaming mode mixer: mutes and the microphone filters.
@@ -504,6 +515,24 @@ bool QmlPlayerBridge::setPreference(const QString& key, const QVariant& value) {
         const QJsonDocument doc = QJsonDocument::fromJson(v.toUtf8(), &error);
         if (error.error != QJsonParseError::NoError || !doc.isObject()) return false;
         stored = v;
+    } else if (key == QLatin1String("pushKbm")) {
+        // PushFPS: the keyboard and mouse as a controller (PushKbm.cpp reads it; remoteplay/PushKbm.h puts
+        // every value back in its range). A JSON object, size-capped and parsed here.
+        const QString v = value.toString();
+        if (v.size() > 8192) return false;
+        QJsonParseError error{};
+        const QJsonDocument doc = QJsonDocument::fromJson(v.toUtf8(), &error);
+        if (error.error != QJsonParseError::NoError || !doc.isObject()) return false;
+        stored = v;
+    } else if (key == QLatin1String("pushPadRemap")) {
+        // PushFPS 4.6: the controller's buttons on other buttons (PushKbm.cpp reads it, remoteplay/PushPadRemap.h
+        // applies it). A small JSON object, size-capped and parsed here.
+        const QString v = value.toString();
+        if (v.size() > 4096) return false;
+        QJsonParseError error{};
+        const QJsonDocument doc = QJsonDocument::fromJson(v.toUtf8(), &error);
+        if (error.error != QJsonParseError::NoError || !doc.isObject()) return false;
+        stored = v;
     } else if (key == QLatin1String("pushFlow2")) {
         // PushFPS: PushFlow 2's experiment switches (pushflow/PushFlow2.h): a small JSON object of yes/no
         // values. Only text that reads as that is stored; what does not would read as "everything off".
@@ -530,6 +559,21 @@ bool QmlPlayerBridge::setPreference(const QString& key, const QVariant& value) {
         for (const auto& part : value.toString().split(QLatin1Char(','), Qt::SkipEmptyParts))
             if (sections.contains(part) && !kept.contains(part)) kept << part;
         stored = kept.join(QLatin1Char(','));
+    } else if (key == QLatin1String("pushProFolded")) {
+        // PushFPS 4.3.1, Professional mode's All tab: which of its blocks are folded (PushFoldHead.qml),
+        // their ids with commas. Anything that is not a block's id is dropped.
+        static const QStringList blocks{"quality", "fg", "color", "audio", "display"};
+        QStringList kept;
+        for (const auto& part : value.toString().split(QLatin1Char(','), Qt::SkipEmptyParts))
+            if (blocks.contains(part) && !kept.contains(part)) kept << part;
+        stored = kept.join(QLatin1Char(','));
+    } else if (key == QLatin1String("pushDesign")) {
+        // PushFPS redesign (Theme.qml design): "new" (navigation, preview and quick setup in one window; what
+        // an install without this preference shows) or "legacy" (the interface of 4.2 and earlier). Only how
+        // the interface is laid out: no setting, profile or engine value depends on it.
+        const QString v = value.toString();
+        if (v != QLatin1String("new") && v != QLatin1String("legacy")) return false;
+        stored = v;
     } else if (key == QLatin1String("pushTheme")) {
         // PushFPS appearance (Theme.qml mode).
         const QString v = value.toString();
@@ -608,7 +652,13 @@ bool QmlPlayerBridge::setPreference(const QString& key, const QVariant& value) {
         emit notice(tr("偏好保存失败，已保留原设置"), true);
         return false;
     }
-    veyra::log::info("ui-prefs", std::format("{}={}", key.toStdString(), stored.toString().toStdString()));
+    // The JSON values (profiles, presets, scenes) are logged by size only: they hold names people typed, and
+    // the chosen profile now writes itself back as settings change (4.5.1).
+    const QString shownValue = stored.toString();
+    if (shownValue.startsWith(QLatin1Char('{')) || shownValue.startsWith(QLatin1Char('[')))
+        veyra::log::info("ui-prefs", std::format("{}=<{} characters>", key.toStdString(), shownValue.size()));
+    else
+        veyra::log::info("ui-prefs", std::format("{}={}", key.toStdString(), shownValue.toStdString()));
     applyPreference(key);
     emit preferencesChanged();
     return true;
@@ -617,6 +667,8 @@ void QmlPlayerBridge::applyPreference(const QString& key) {
     if(key==QLatin1String("virtualCameraFps")&&virtualCameraEnabled())setVirtualCameraEnabled(true);
     // PushFPS local control: listen, close, or move to another port (PushControl.cpp).
     if(key==QLatin1String("pushControl")||key==QLatin1String("pushControlPort"))pushApplyControl();
+    // PushFPS: the keyboard and mouse as a controller (PushKbm.cpp).
+    if(key==QLatin1String("pushKbm")||key==QLatin1String("pushPadRemap"))pushApplyKbm();
     if(key==QLatin1String("captureAudioMonitor"))
         impl_->engine.setCaptureAudioMonitoring(impl_->prefBool("captureAudioMonitor",true));
     // The replay buffer re-arms with what a recording would use.
@@ -709,6 +761,8 @@ void QmlPlayerBridge::applyPreference(const QString& key) {
         engine::setPushSharpScaling(impl_->prefBool("pushSharpScaling", true));   // on unless switched off; read at every frame
     else if (key == QLatin1String("pushCompareSwap"))
         engine::setPushCompareSwapped(impl_->prefBool("pushCompareSwap", false));   // off unless switched on; read at every frame
+    else if (key == QLatin1String("pushMeasureClock"))
+        engine::setPushMeasureClock(impl_->prefBool("pushMeasureClock", false));   // off unless switched on; read at every frame
     else if (key == QLatin1String("pushHudStill")) {
         // The still rule (pipeline/PushHudStill.h): off unless switched on (since 4.0.1), and off for a run
         // started with --safe-mode. Read when the graph is described; while frame generation plays, the engine is asked
@@ -717,6 +771,56 @@ void QmlPlayerBridge::applyPreference(const QString& key) {
         const bool changed = pipeline::hudstill::wanted() != on;
         pipeline::hudstill::setWanted(on);
         if (changed && impl_->snapshot.running && settings().multiplier > 1) impl_->engine.refreshGraph();
+    }
+    else if (key == QLatin1String("pushCrosshairHold")) {
+        // Crosshair Hold (pipeline/PushOverlay.h): off unless switched on, and off for a run started with
+        // --safe-mode. Read when the graph is described; while frame generation plays, the engine is asked to
+        // describe the graph again.
+        const bool on = impl_->prefBool("pushCrosshairHold", false) && !pushflow2::emergencyOff();
+        const bool changed = pipeline::overlay::wanted() != on;
+        pipeline::overlay::setWanted(on);
+        const bool rebuilds = changed && impl_->snapshot.running && settings().multiplier > 1;
+        veyra::log::info("crosshair-hold", std::format("switch={} changed={} playing={} multiplier={} method={} rebuilds the graph now={}", on, changed,
+                                                       impl_->snapshot.running, int(settings().multiplier), int(settings().frameGenerationBackend), rebuilds));
+        if (rebuilds) impl_->engine.refreshGraph();
+    }
+    else if (key == QLatin1String("pushVfgPerf")) {
+        // The VFG performance edition: off unless switched on, and off for a run started with --safe-mode.
+        // The wish travels with every settings request (PlayerUiFacade::applySettings); a change asks for the
+        // current settings again so the engine rebuilds VFG the other way.
+        const bool on = impl_->prefBool("pushVfgPerf", false) && !pushflow2::emergencyOff();
+        const bool changed = impl_->facade.vfgPerfWanted() != on || impl_->facade.vfgPerfFailed();
+        impl_->facade.setVfgPerfWanted(on);
+        veyra::log::info("vfg-perf", std::format("switch={} changed={} method={} quality={} multiplier={}", on, changed,
+                                                 int(settings().frameGenerationBackend), int(settings().vfgQuality), int(settings().multiplier)));
+        if (changed) {
+            if (!impl_->commit(settings())) emit notice(tr("VFG 性能优化版切换未被接受，原设置保留"), true);
+            emit settingsChanged();
+            emitChainChanged();
+        }
+    }
+    else if (key == QLatin1String("pushHitchFill")) {
+        // Hitch fill (the engine's fgSmooth): off unless switched on, and off for a run started with --safe-mode.
+        // Carried by every settings request (PlayerUiFacade::applySettings); a change asks for the settings again.
+        const bool on = impl_->prefBool("pushHitchFill", false) && !pushflow2::emergencyOff();
+        const bool changed = impl_->facade.hitchFillWanted() != on;
+        impl_->facade.setHitchFillWanted(on);
+        veyra::log::info("hitch-fill", std::format("switch={} changed={} method={} multiplier={} content={}", on, changed,
+                                                   int(settings().frameGenerationBackend), int(settings().multiplier), int(settings().content)));
+        if (changed) {
+            if (!impl_->commit(settings())) emit notice(tr("卡顿补位切换未被接受，原设置保留"), true);
+            emit settingsChanged();
+            emitChainChanged();
+        }
+    }
+    else if (key == QLatin1String("pushSubtitleHold")) {
+        // Subtitle Hold (pipeline/PushOverlay.h, the subtitle band): as Crosshair Hold, its own switch.
+        const bool on = impl_->prefBool("pushSubtitleHold", false) && !pushflow2::emergencyOff();
+        const bool changed = pipeline::overlay::subtitlesWanted() != on;
+        pipeline::overlay::setSubtitlesWanted(on);
+        const bool rebuilds = changed && impl_->snapshot.running && settings().multiplier > 1;
+        veyra::log::info("subtitle-hold", std::format("switch={} changed={} playing={} rebuilds the graph now={}", on, changed, impl_->snapshot.running, rebuilds));
+        if (rebuilds) impl_->engine.refreshGraph();
     }
     else if (key == QLatin1String("pushAudioTrimMs"))
         sink::setPushAudioTrimMs(impl_->prefInt("pushAudioTrimMs", 0));   // read by the sound session; a change re-anchors it once
@@ -868,7 +972,13 @@ const QVariantMap& shortcutDefaults() {
     // Screenshot was Ctrl+S before 2026-10-27; saved custom keys are kept.
     static const QVariantMap d{{"playPause", "Space"}, {"fullscreen", "F"}, {"lock", "Ctrl+L"},
                                {"hold", "V"}, {"screenshot", "F7"}, {"record", "F8"}, {"replay", "F9"}, {"marker", "F6"}, {"readText", "F4"}, {"toggleMode", "Tab"},
-                               {"gamePanel", "Home"}, {"gameExit", "Ctrl+Alt+Home"}};
+                               {"gamePanel", "Home"}, {"gameExit", "Ctrl+Alt+Home"},
+                               // PushFPS (4.5.3): actions a player wants without leaving full screen. The two with a key
+                               // take keys nothing had; frame generation and AI picture enhancement start unbound.
+                               {"latencyOverlay", "F3"}, {"compareClip", "Shift+F8"}, {"fgToggle", ""}, {"enhanceToggle", ""},
+                               // PushFPS (4.5.6): PS5 voice chat's microphone. A function key, because those still reach
+                               // PushFPS while the keyboard and mouse are handed to the console (ui/PushKbmCapture.h).
+                               {"micMute", "F2"}};
     return d;
 }
 }
@@ -930,6 +1040,19 @@ bool QmlPlayerBridge::setShortcut(const QString& action, const QString& sequence
     impl_->prefs["shortcuts"] = custom;
     if (!impl_->savePrefs()) { impl_->prefs = previous; emit notice(tr("快捷键保存失败"), true); return false; }
     veyra::log::info("ui-prefs", std::format("shortcut {}={}", action.toStdString(), text.toStdString()));
+    applyGameHotkeys();
+    emit preferencesChanged();
+    return true;
+}
+// PushFPS (4.5.3): an action without a key. Kept as an empty custom value, so a default never comes back by itself.
+bool QmlPlayerBridge::clearShortcut(const QString& action) {
+    if (!shortcutDefaults().contains(action) || action == "gamePanel" || action == "gameExit") return false;
+    auto custom = impl_->prefs.value("shortcuts").toMap();
+    custom[action] = QString();
+    const auto previous = impl_->prefs;
+    impl_->prefs["shortcuts"] = custom;
+    if (!impl_->savePrefs()) { impl_->prefs = previous; emit notice(tr("快捷键保存失败"), true); return false; }
+    veyra::log::info("ui-prefs", std::format("shortcut {}=none", action.toStdString()));
     applyGameHotkeys();
     emit preferencesChanged();
     return true;
@@ -1306,9 +1429,9 @@ QString QmlPlayerBridge::fileThumbnailId(const QString& path, double seconds) co
 
 QString QmlPlayerBridge::capturePreviewUrl() const {
     const auto& s = impl_->snapshot;
-    if (!s.running || s.posterRgba.empty() || !s.posterWidth || !s.posterHeight) return {};
+    if (!s.running || !s.posterRgba || s.posterRgba->empty() || !s.posterWidth || !s.posterHeight) return {};
     if (impl_->posterSession != s.sessionId || impl_->posterUrl.isEmpty()) {
-        const QImage image(s.posterRgba.data(), int(s.posterWidth), int(s.posterHeight), int(s.posterWidth * 4),
+        const QImage image(s.posterRgba->data(), int(s.posterWidth), int(s.posterHeight), int(s.posterWidth * 4),
                            QImage::Format_RGBA8888);
         QByteArray png;
         QBuffer buffer(&png);

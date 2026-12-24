@@ -28,11 +28,11 @@ Nothing changes on the console or in the game: you need a capture card and a gra
 
 <sub>Built on <a href="https://github.com/Likely7/Veyra-NRVideo">Veyra</a> by Likely7 · ANR frame generation by <a href="https://apexcompute.com">Apex Compute</a></sub>
 
-<sub>Questions, setups and clips: <a href="https://discord.gg/N88znNpSgC">join the PushFPS Discord</a></sub>
+<sub>Questions, setups and clips: <a href="https://discord.gg/N88znNpSgC">join the PushFPS Discord</a> · PC games: <a href="#native-mode-pc-games-with-pushfps-native">Native mode</a> with <a href="https://github.com/DosukaSOL/PushFPS-Native">PushFPS Native</a></sub>
 
 <br>
 
-<img src="assets/screenshots/home.png" alt="PushFPS home screen: capture card, quick setup with console and game profiles" width="860">
+<img src="assets/screenshots/home.png" alt="PushFPS home screen: your sources on the left, the picture in the middle, quick setup on the right" width="860">
 
 </div>
 
@@ -121,10 +121,14 @@ that, PushFPS adds what console players need:
 | **Output presets** | Platform settings per resolution and frame rate for going live (Twitch, YouTube, Kick, Facebook, TikTok LIVE, Trovo) and for uploads (YouTube SDR and HDR, Shorts, TikTok, Instagram Reels, X, editing). Every value stays editable |
 | **Frame Pacing Repair** | Evens out the uneven frame timing many 30 FPS console games have before frames are generated |
 | **Keep the HUD sharp** | An option, off unless you switch it on: what stands still in front of a moving picture keeps its real pixels in generated frames. It can soften camera pans, so try it per game |
+| **Crosshair Hold** | Finds the crosshair in the middle of the screen, keeps it out of frame generation and puts it back untouched in every generated frame: no flicker and no ghost copies when the camera moves |
 | **Live HUD Lock** | Finds still text, crosshairs and bars on every frame and keeps them sharp in generated frames, no boxes needed |
 | **Lip sync by hand** | Move the sound earlier or later in steps of 10 ms on top of automatic sync, for the delay your capture card, screen or headphones add |
 | **Choose before you record** | Click Record and pick horizontal or vertical, fill or fit, the size (4K, 1440p, 1080p) and the quality, and see the bitrate before it starts |
 | **Adaptive multiplier** | Follows the game when its frame rate drops, so the output stays even |
+| **Hitch fill** | With NVIDIA VFG at 2X and 60 → 30, adds a frame where a game hitch stretched a pair, so the hitch is hidden (a little more delay) |
+| **VFG performance edition** | NVIDIA VFG's model run through DirectML on NVIDIA cards; from 3X up it reuses what it has worked out, so high multipliers ask less of the card. No extra download |
+| **Latency profile** | Balanced, lowest delay or smoothest: how much the timing may wait to keep frames even |
 | **Game presets** | GTA VI and other layouts in one click, with the minimap and HUD kept sharp. Save your own and share them as a code |
 | **Automatic HUD detection** | Watches your game for a few seconds and finds the minimap, health and ammo, so they are never interpolated. Correct the boxes by dragging them |
 | **Before/after comparison clips** | Records a clip of the console's own frame rate against PushFPS in four layouts: split screen, side by side, vertical 9:16 for TikTok, Shorts and Reels, or Reveal, where a line sweeps across the whole picture and uncovers PushFPS. From 10 seconds to 2 minutes or until you stop it, each side labelled with its frame rate; picture quality up to near lossless, split and reveal clips at up to 4K |
@@ -135,13 +139,14 @@ that, PushFPS adds what console players need:
 | **NVIDIA Image Scaling** | Fast upscaling and sharpening on NVIDIA, AMD and Intel graphics |
 | **Picture & sound editor** | Picture styles, gamma, sharpness and sound profiles (bass boost, footsteps, night mode and more) |
 | **Share clips** | Saved recordings and instant replays go to Discord in one click |
+| **Discord status** | Your Discord profile shows friends what you're playing through PushFPS (off until you switch it on) |
 | **OBS Studio plugin** | Your boosted picture as a source in OBS |
 | **Tested capture cards** | Which cards are known to work, shown in the app |
 | **15 languages** | English, 简体中文, 繁體中文, 日本語, 한국어, Nederlands, Deutsch, Español, Français, Italiano, Português (Brasil), Türkçe, Polski, Русский, العربية |
 | **Your colours** | Six backgrounds (graphite, black for OLED screens, light, midnight, plum, forest), seven accent colours and a high contrast look |
 | **Plug and play** | Connects to your capture card when PushFPS opens and goes fullscreen when the picture appears (both optional) |
 | **Measure total delay** | A guided slow-motion phone test that shows the whole delay PushFPS adds over your capture card's passthrough |
-| **Linux and macOS (preview)** | PushFPS's own frame generation, Frame Pacing Repair and Live HUD Lock on Vulkan, OpenGL or Metal, with no vendor components |
+| **Linux and macOS (preview)** | PushFPS's own frame generation, Crosshair Hold, Frame Pacing Repair and Live HUD Lock on Vulkan, OpenGL or Metal, in the new design, with no vendor components |
 
 ## How it works
 
@@ -165,6 +170,10 @@ like the original 30 FPS, plus a few milliseconds for the capture card and proce
 
 <table>
 <tr>
+<td width="50%"><img src="assets/screenshots/pro-all.png" alt="Professional mode, the All tab"><br><sub><b>Everything in one list.</b> Professional mode's <i>All</i> tab; each category folds by its title.</sub></td>
+<td width="50%"><img src="assets/screenshots/sides-folded.png" alt="Home screen with the navigation folded and the settings side hidden"><br><sub><b>More room for the picture.</b> One button folds the navigation, one hides the settings side.</sub></td>
+</tr>
+<tr>
 <td width="50%"><img src="assets/screenshots/frame-generation.png" alt="Professional mode, frame generation tab"><br><sub><b>Frame generation.</b> Quick setup on top, every detail below.</sub></td>
 <td width="50%"><img src="assets/screenshots/capture-card.png" alt="Capture card dialog"><br><sub><b>Capture card.</b> Device, format, frame rate, colour and audio in one dialog.</sub></td>
 </tr>
@@ -173,8 +182,8 @@ like the original 30 FPS, plus a few milliseconds for the capture card and proce
 <td width="50%"><img src="assets/screenshots/settings.png" alt="Settings"><br><sub><b>Settings.</b> Interface, playback, performance, shortcuts.</sub></td>
 </tr>
 <tr>
-<td width="50%"><img src="assets/screenshots/picture-sound.png" alt="Home screen, picture and sound panel"><br><sub><b>Picture &amp; sound.</b> Picture styles, gamma, sharpness and sound profiles on the home screen.</sub></td>
-<td width="50%"><img src="assets/screenshots/appearance-light.png" alt="PushFPS home screen in light mode"><br><sub><b>Light mode.</b> Settings → Appearance.</sub></td>
+<td width="50%"><img src="assets/screenshots/pro-folded.png" alt="Professional mode with some categories folded"><br><sub><b>Fold what you don't need.</b> Quality, Frame Gen, Color, Audio and Display fold by their title.</sub></td>
+<td width="50%"><img src="assets/screenshots/appearance-light.png" alt="PushFPS home screen in light mode"><br><sub><b>Light mode.</b> The palette opens <i>Appearance</i>.</sub></td>
 </tr>
 <tr>
 <td width="50%"><img src="assets/screenshots/optimize.png" alt="Optimise for my PC dialog"><br><sub><b>Optimise for my PC.</b> Tests every combination on your real picture.</sub></td>
@@ -191,6 +200,10 @@ like the original 30 FPS, plus a few milliseconds for the capture card and proce
 <tr>
 <td width="50%"><img src="assets/screenshots/pc-streaming.png" alt="PC streaming dialog for Sunshine hosts"><br><sub><b>PC streaming.</b> Another PC through Sunshine (Moonlight protocol).</sub></td>
 <td width="50%"><img src="assets/screenshots/recording-advanced.png" alt="Advanced encoding settings"><br><sub><b>Advanced encoding.</b> Rate control, quality, preset, keyframes, MP4 or MKV.</sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="assets/screenshots/appearance.png" alt="Appearance panel: design, theme and accent colour"><br><sub><b>Appearance.</b> New or Legacy, seven backgrounds, seven accent colours.</sub></td>
+<td width="50%"><img src="assets/screenshots/legacy.png" alt="PushFPS home screen in the Legacy design"><br><sub><b>Legacy.</b> The design of 4.2, one click away, with the same features.</sub></td>
 </tr>
 </table>
 
@@ -269,6 +282,7 @@ the extras.
 | GeForce RTX 5070 | NVIDIA | Tested |
 | GeForce RTX 4090 | NVIDIA | Tested |
 | GeForce RTX 4080 | NVIDIA | Tested |
+| GeForce RTX 4070 SUPER | NVIDIA | Reported by a user: 30 → 120 FPS at 4K with NVIDIA VFG |
 | GeForce RTX 4070 | NVIDIA | Tested |
 | GeForce RTX 3060 | NVIDIA | Tested |
 | Radeon RX 9070 XT | AMD | Tested |
@@ -276,8 +290,9 @@ the extras.
 *Tested* means PushFPS has been run on that card with real games. It is a compatibility list, not a speed
 ranking, and other DirectX 12 cards should work too. The RTX 3060 is the smallest NVIDIA card it has been
 run on: frame generation and AI picture enhancement both work there, so the RTX cards between it and the
-ones listed are expected to work the same. To get your card on it: play for a while, copy the
-**performance report** (*Settings → Performance report*) and open a
+ones listed are expected to work the same, and users have since reported every GeForce RTX card from the
+RTX 3060 to the RTX 5090 working, Crosshair Hold and the other features included. To get your card on
+it: play for a while, copy the **performance report** (*Settings → Performance report*) and open a
 [hardware report](https://github.com/DosukaSOL/PushFPS/issues/new?template=hardware-report.yml).
 [How to measure, and what the numbers mean](docs/BENCHMARKING.md).
 
@@ -333,12 +348,105 @@ AI enhancement, HUD protection, recording and every other PushFPS feature work o
 
 | Source | What it streams | What you need |
 |---|---|---|
-| **PS5 streaming** | Your own PS5 over your home network (Remote Play protocol, via [chiaki-ng](https://github.com/streetpea/chiaki-ng)) | Remote Play turned on on the PS5, a one-time registration with your PSN account ID and the PIN the PS5 shows. Your controller works through PushFPS |
+| **PS5 streaming** | Your own PS5 over your home network (Remote Play protocol, via [chiaki-ng](https://github.com/streetpea/chiaki-ng)) | Remote Play turned on on the PS5, a one-time registration with your PSN account ID and the pairing number the PS5 shows ([step by step](#remote-play-setup-step-by-step)). Your controller works through PushFPS, and so do your [mouse and keyboard](#mouse-and-keyboard-on-a-console) |
 | **PC streaming** | Another computer running [Sunshine](https://github.com/LizardByte/Sunshine) (Moonlight protocol) | Sunshine on the other PC and a one-time pairing PIN |
-| **Xbox streaming** (experimental, unofficial) | Your own Xbox console over your home network | Remote features turned on on the Xbox and a Microsoft account sign-in |
+| **Xbox streaming** (experimental, unofficial) | Your own Xbox console over your home network | Remote features turned on on the Xbox and a Microsoft account sign-in ([step by step](#remote-play-setup-step-by-step)) |
 
 A wired network (or 5 GHz Wi-Fi) gives the most stable picture. Streams are compressed, so a capture card
 still gives the sharpest picture and the lowest latency.
+
+### Mouse and keyboard on a console
+
+Play with this PC's mouse and keyboard on PS5 Remote Play, on Xbox streaming, and on a capture card with
+*Control the PS5 through Remote Play* on. The console sees a controller: each key presses the button that does
+the same thing, the mouse turns the camera, and your controller keeps working beside them, so you can drive
+with the controller and aim with the mouse once you're out of the car.
+
+- **Layouts** for GTA 6 (default and classic), GTA V and Red Dead Redemption 2, after Rockstar's PC keys:
+  WASD to move, Shift to run, Space to jump, F / E to interact, Q for cover, Tab for weapons, the mouse to aim
+  and shoot. Every key can be changed, two keys per button.
+- **Mouse settings**: sensitivity, vertical sensitivity, response curve, stick start and invert vertical.
+- **Start and stop**: click the picture or press **F12** to hand the mouse and keyboard to the console; F12
+  again or Alt+Tab takes them back. Function keys you haven't bound stay PushFPS shortcuts.
+- Turn it on in quick setup (*Mouse and keyboard*) or in *Settings*.
+- **With a capture card**: a capture card only brings the picture and the sound in, so the keys go to the PS5
+  through Remote Play. Pair your PS5 once under *PS5 streaming*, then turn on *Control the PS5 through Remote
+  Play* in the capture card window. While something is missing, the *Mouse and keyboard* row says what and
+  offers the button that fixes it.
+
+**Controller buttons**: put your controller's buttons on other buttons (quick setup, *Controller buttons*): pick
+the button each one should press, or nothing, or swap ✕ and ○ with one press. It works on the same three ways
+of playing as the mouse and keyboard; the PS button and the sticks always stay where they are.
+
+**PS5 voice chat**: turn on *PC microphone* in the PS5 window and your microphone (the one chosen in
+*Settings → Recording*) joins party and game chat. **F2** mutes and unmutes it, also while the console has
+the keyboard.
+
+### Remote Play setup, step by step
+
+<table>
+<tr>
+<td width="33%"><a href="assets/guides/remote-play-ps5.png"><img src="assets/guides/remote-play-ps5.png" alt="PS5 Remote Play setup in six steps"></a></td>
+<td width="33%"><a href="assets/guides/remote-play-xbox.png"><img src="assets/guides/remote-play-xbox.png" alt="Xbox Remote Play setup in five steps"></a></td>
+<td width="33%"><a href="assets/guides/remote-play-help.png"><img src="assets/guides/remote-play-help.png" alt="What to check when Remote Play does not work"></a></td>
+</tr>
+</table>
+
+#### PS5
+
+On your PS5:
+
+1. **Turn Remote Play on.** *Settings → System → Remote Play → Enable Remote Play*.
+2. **Get the pairing number.** *Settings → System → Remote Play → Pair Device* (older system software calls
+   it *Link Device*). The PS5 shows 8 digits for 5 minutes. Leave them on screen.
+
+In PushFPS:
+
+3. **Open PS5 streaming and press Search.** It finds your PS5 and fills in its address. Nothing found? Type
+   the IP address the PS5 shows under *Settings → Network → Connection Status → View Connection Status*.
+4. **Press Get Account ID.** Sony's own sign-in page opens in your browser. Sign in, copy the address the
+   browser ends on (it starts with `https://remoteplay.dl.playstation.net`) into the box under it and press
+   *Fill in*: PushFPS fills in your Account ID. Your PSN name itself does not work, and never paste an
+   *NPSSO* code anywhere: it is your signed-in PSN session.
+5. **Type the 8 digits and press Pair and save.**
+6. **Press Connect.** If the PS5 asks for the sign-in PIN of your PS5 user, type it under *Sign-in PIN* in
+   the same window.
+
+**Controller:** connect it to the **PC** with a USB cable, or pair it with the PC's Bluetooth. PushFPS passes
+it on to the PS5 while its window is in front.
+
+You pair once. Next time: open PS5 streaming and press Connect. To start a PS5 that is in rest mode with the
+*Wake* button, also turn on *Stay Connected to the Internet* and *Enable Turning On PS5 from Network* under
+*Settings → System → Power Saving → Features Available in Rest Mode*.
+
+#### Xbox
+
+On your Xbox:
+
+1. **Turn remote features on.** *Settings → Devices & connections → Remote features → Enable remote features*.
+2. **Set the power option to Sleep.** *Settings → General → Power options → Sleep*.
+
+In PushFPS:
+
+3. **Open Xbox streaming and press Sign in.** PushFPS shows a code. Enter it at **microsoft.com/link** and
+   sign in with the Microsoft account your Xbox uses. PushFPS never sees your password.
+4. **Pick your console and press Start streaming.** Not in the list? Press *Refresh*. The Xbox has to be
+   signed in with the same account.
+5. **Use this PC's controller.** Connect it to the **PC** (USB cable, wireless adapter or Bluetooth) and leave
+   the *Controller* switch on.
+
+Xbox streaming is unofficial and experimental: it connects the way open-source clients do and can stop working
+when Microsoft changes its service. Only for your own account and console.
+
+#### Remote Play not working?
+
+| What happens | What to check |
+|---|---|
+| **The PS5 will not pair** | *Account ID* comes from *Get Account ID* (Sony's sign-in), not your PSN name. The 8 digits: a new number once 5 minutes have passed. No address? Press *Search*, or type the PS5's IP address. PS5 and PC on the same network: no guest Wi-Fi, no VPN. If Windows asks whether PushFPS may use the network, allow it |
+| **The controller does nothing** | Connect it to the **PC**, not to the console. Keep PushFPS in front: click its window once (it only passes the controller on while it is the active window). PS5: *View only* off. Xbox: *Controller* on. More than one controller or wheel connected? Unplug the others and connect again |
+| **The Xbox is not in the list** | Sign in on the console with the same Microsoft account. Remote features on, power option *Sleep*, then press *Refresh* |
+| **It stutters, drops out or closes** | Use a network cable for the console, and for the PC if you can. PS5: lower *Requested bitrate*, or set *Decoding* to CPU software. Xbox: turn on *Software video decoding*. Still stuck? *Settings → About → Report a problem* copies what we need to help, or ask on the [Discord](https://discord.gg/N88znNpSgC) |
+
 > Only one program can use a capture card at a time. To show PushFPS in OBS, use the
 > [OBS Studio plugin](#obs-studio-plugin) instead.
 
@@ -394,7 +502,8 @@ mode or in streaming mode.
   down one tier and says why, where it used to sit at the game's frame rate without a word.
 - **Half precision, tested safely**: *Professional → Frame generation → PushFlow half precision → Test* tries
   the faster fp16 model in a separate process and turns it on only when the picture matches and it really
-  is faster on your card. A driver fault in that test can't touch PushFPS.
+  is faster on your card. A driver fault in that test can't touch PushFPS. With something playing, the button
+  stops it first and starts the test by itself.
 - **Measure your card**: `PushFlowBench.exe`, next to `PushFPS.exe`, writes PushFlow's timings on your card
   as JSON. Details: [docs/PUSHFLOW.md](docs/PUSHFLOW.md).
 - Works with HUD protection, Live HUD Lock, the adaptive multiplier, recording and going live.
@@ -441,7 +550,8 @@ Most reports of a soft or broken picture come down to a setting nobody chose. **
 home page, and in *Settings*) looks at the picture that is running for a few seconds and lists what it finds,
 each with the one change that answers it:
 
-- frame generation that is on but shows no generated frames, or cannot keep up;
+- frame generation that is on but shows no generated frames, or cannot keep up (with FSR on an AMD or Intel
+  card it then offers FSR's lighter motion estimate);
 - AI picture enhancement worked out at 1080p on a 1440p or 4K picture;
 - NVIDIA's frame generation on a lower quality than the card has room for, or PushFlow on a lower tier;
 - a target the screen cannot show, or one that cannot be paced evenly;
@@ -523,6 +633,25 @@ capture refresh later; for the common 17/50 ms pattern about half a refresh. The
 picture it is re-timing. It needs automatic duplicate removal, which it turns on. It is a
 choice, off by default: for a locked 30 or 40 FPS game, duplicate removal alone already spaces the frames evenly,
 and a game whose frame time really varies should keep its own timing.
+
+## Crosshair Hold
+
+Frame generation works out one motion for every place of the picture. A crosshair stands still on the screen
+while the world behind it moves, so it gets the world's motion: in every generated frame it is gone from the
+middle and shows up twice, to either side. That is the flicker and the ghost copies on a crosshair the moment
+you turn the camera, worst in fast pans and while driving.
+
+**Crosshair Hold** (*Quick setup → HUD*, or the *Frame Gen* tab in Professional mode) deals with the cause. On
+every frame it finds the crosshair in the middle of the screen: lines, a dot or a ring that stand still while
+the picture round them moves. It hands frame generation a copy of the picture without it, and lays the
+crosshair back, untouched, over every generated frame. Nothing has to be drawn or set up, and with no crosshair
+on screen it does nothing: scenery is left alone.
+
+The row says what is happening: *Running: crosshair found* while it holds one. Since 4.4.5 the Linux and
+macOS preview has it too. It works with NVIDIA VFG, DLSS
+frame generation, FSR, AMD FRC and PushFlow; not with XeSS or ANR. A crosshair is picked up once it has stood
+still over a moving picture for a moment, so right after you aim, while its lines are still closing in, it is
+not held yet, and a large solid dot with no outline is not picked up. It is off unless you switch it on.
 
 ## Live HUD Lock
 
@@ -756,6 +885,10 @@ the editor), **Export** (trim, pick tracks, re-encode) and **Show in folder**.
 - **Share to Discord**: the card that appears after saving has **Share to Discord**. Without setup it copies
   the clip and opens Discord, so you paste it with Ctrl+V. With a Discord webhook in *Settings, Playback*
   it posts clips up to 10 MB straight to that channel.
+- **Discord status** (*Settings, Recording*, off by default): your Discord profile shows friends what you're
+  playing through PushFPS, for example *GTA 6 · PS5 · 30 → 120 FPS* and how long you've been playing, while a
+  console's picture plays. The game's name comes from the game profile you picked in quick setup, and you can
+  leave it out. It needs the Discord app running on the same PC.
 - **Advanced encoding settings** (*Settings, Playback*, off by default): rate control (VBR, CBR or constant
   quality with a 1–51 level), encoder preset 1–7, keyframe interval, audio bitrate and MP4 or MKV, like OBS's
   output settings. Off, recordings use the standard settings. If the graphics card can't use a combination,
@@ -843,7 +976,33 @@ streams may stay black.
 Since 4.1 it also plays **Dolby Vision** files (profiles 5, 7, 8 and 10, converted for your screen), network
 streams over **RTP and UDP**, lets you go back in a running stream (**live timeshift**), and can show **live
 translated subtitles** on Windows 11: what is said is read by Windows' live captions and translated on the
-picture, with a model that runs on your PC unless you choose an online engine.
+picture, with a model that runs on your PC unless you choose an online engine. A translated line stays for a
+time you choose after its original ended (1.5 seconds unless you change it), so there is time to read it.
+
+## Native mode: PC games with PushFPS Native
+
+[PushFPS Native](https://github.com/DosukaSOL/PushFPS-Native) is the PushFPS family's tool for games on your
+PC: frame generation (2X, 3X, 4X), Native HDR for SDR games, sharpening and a live in-game menu
+(**Ctrl+Shift+N**) for single-player **Direct3D 11 and 12** games. It is free and open source, and since 4.7 it
+can be set up from inside PushFPS:
+
+- **Get it** when you install PushFPS (the installer asks), or later in **Settings → Components and licences →
+  PushFPS Native → Download and install**. It is about 1 MB, downloaded from PushFPS Native's own GitHub
+  release and checked against the SHA-256 that this PushFPS release pins.
+- **Native mode** then appears in the sidebar: add a game (the program that starts it), install or remove
+  PushFPS Native there, and set frame generation, pacing, the frame rate limit, Native HDR, sharpening and
+  the frame rate readout for each game. PushFPS Native's own app shows the same list and settings.
+
+> [!WARNING]
+> **Single-player games without anti-cheat only.** PushFPS Native runs inside the game's own process, which
+> is exactly what anti-cheat software looks for, and it cannot tell a frame rate tool from a cheat: in a game
+> with anti-cheat, or in any online game, an account can be banned, and some bans are permanent. Native mode
+> uses PushFPS Native's own checks: it refuses games with an anti-cheat, and for Steam games it reads Steam's
+> record of the game on your PC and refuses games Steam lists with Valve Anti-Cheat or as multiplayer only;
+> a single-player game with online play needs your word that you play it offline.
+
+The console features above are unchanged: Native mode is a page of its own, there only when the package is
+installed.
 
 ## Read the text on the picture
 
@@ -940,8 +1099,13 @@ the window.</sub>
 | AVerMedia Live Gamer Ultra 2.1 (GC553G2) | Reported working by a user (PS5 Pro, RTX 4080 SUPER) |
 | Elgato HD60 Pro | Reported working by a user (no further details) |
 | ezcap Game Link Raw | Reported working by a user (Xbox Series X over USB 3.0, Radeon RX 9060 XT) |
-| Magewell USB Capture HDMI 4K Plus | Native low-latency mode (from Veyra) |
-| Blackmagic DeckLink / UltraStudio | Blackmagic's own interface (from Veyra) |
+| AVerMedia Live Streamer Ultra HD (GC571) | Reported working by a user (PS5 at 1440p60 over PCIe, RTX 3060 Ti) |
+| FEELWORLD C4K | Reported working by a user (PS5 Pro at 4K 30 FPS, RTX 5080, 30 → 120 FPS) |
+| Monster Capture Card | Reported working by a user (PS5 over USB 3.0, RTX 2080 SUPER) |
+| Magewell Pro Capture HDMI 4K Plus LT | Reported working by a user (PS5 Pro over PCIe, RTX 5090) |
+| UGREEN 15389 (CM629) | Reported working by a user (PS5 at 1080p60 over USB 3.2, RTX 4070 SUPER) |
+| UGREEN 25854 | Reported working by a user (PS5 at 1080p60 over USB 3.2, RTX 4060; MJPEG at 60 FPS, the uncompressed format only goes up to 10 FPS) |
+| Benfei Video/Audio Capture Card | Reported working by a user (PS5 at 1080p60, RTX 4060; no HDR, sound sometimes only after switching the PS5's resolution) |
 
 Any card that Windows shows as a camera and that sends uncompressed 1080p60 or 4K60 should work. The quick
 setup shows whether your card is on this list.
@@ -981,9 +1145,29 @@ a *High contrast* look with white text and strong outlines. Every pair keeps a r
 automated test); the picture itself is never changed. The latency readout over the picture comes in three
 sizes.
 
-Quick setup is in six sections that fold by their title, and each setting is on a page once.
+Quick setup is in six sections that fold by their title.
 
-**Sunset City.** PushFPS opens with a three-second intro: a neon road out of the dark, the logo landing on the
+**Two designs (4.3).** The new design, which PushFPS opens in, has the navigation by name on the left, a
+title bar that shows what is connected, a status strip with the capture format, frame rate, latency, load
+and output, and a home page with the sources, the picture and quick setup side by side. An index over quick
+setup brings any part of it to the top, and Professional mode has an *All* tab with the settings of every
+tab in one list. The **palette** at the bottom of the navigation opens *Appearance*: *Design → Legacy* is
+the interface of 4.2 as it was, and the same panel has the backgrounds and accent colours. In Legacy the
+palette is at the bottom left of the home page. Both designs have the same features, and changing the design
+changes no setting. The new design opens with a two-second animation of the PushFPS logo.
+
+**More room for the picture (4.3.1).** The title bar has two small buttons. The one on the left folds the
+navigation to its icons; the one on the right hides the settings side (quick setup on the home page, the
+panel in Professional mode), and the picture takes the room. In Professional mode's *All* tab every category
+(*Quality*, *Frame Gen*, *Color*, *Audio*, *Display*) folds by its title. A capture card connected from the
+home page plays there, beside quick setup; *Quick setup → Connecting → Open Pro mode when a capture card
+connects* brings back the jump to Professional mode.
+
+**Crosshair Hold (4.4).** *Quick setup → HUD → Crosshair Hold* keeps the crosshair out of frame generation and
+puts it back untouched in every generated frame, so it no longer flickers or doubles when the camera moves.
+Its row says when it has found one. More under [Crosshair Hold](#crosshair-hold).
+
+**Sunset City (Legacy).** In the Legacy design PushFPS opens with a three-second intro: a neon road out of the dark, the logo landing on the
 beat, the sky turning to sunset over a palm-lined city, and the logo gliding into place on the home page, where
 it stays filled with the sunset city. The music is the startup track that comes with Veyra's runtime package.
 Click or press any key to skip; *Settings → Appearance* has separate switches for the Sunset City logo, the
@@ -1010,7 +1194,8 @@ motion is estimated, as with every method in PushFPS: results can differ from wh
 
 PushFPS for Linux and macOS is a separate, smaller app (`portable/` in this repository) with PushFPS's own frame
 generation: block motion estimation on the processor and motion-compensated interpolation on the graphics card
-(Vulkan or OpenGL on Linux, Metal on macOS), plus Frame Pacing Repair, duplicate-frame removal and Live HUD Lock.
+(Vulkan or OpenGL on Linux, Metal on macOS), plus Crosshair Hold, Frame Pacing Repair, duplicate-frame removal
+and Live HUD Lock.
 It needs no NVIDIA, AMD or Intel components, so it runs on any graphics card that supports OpenGL 3.3, Vulkan or
 Metal.
 
@@ -1022,6 +1207,17 @@ Metal.
 | Portable | Put an empty `portable.txt` next to the program | Put an empty `portable.txt` next to PushFPS.app |
 
 Try it without a capture card: **Home → Test picture**. `PushFPS --selftest 6` checks the whole chain.
+
+Since 4.4.5 (preview 0.2) it has the **new design** of the Windows build: the title bar, the named navigation
+and the status strip round four pages. *Home* has the sources, the picture, picture and sound and quick setup
+side by side; *Professional mode* has the picture large and every setting in one panel, with an *All* tab whose
+blocks fold; *Minimal* is the picture alone; *Settings* has the same themes and accent colours. The picture
+keeps playing when you change page; only *Disconnect* stops it. The design and the pages were contributed by
+[ShyVortex](https://github.com/DosukaSOL/PushFPS/pull/18).
+
+**Crosshair Hold** is there too, with the same rule as on Windows: the crosshair is found in the middle of the
+screen, kept out of frame generation and laid back over every generated frame. Switch it on in *Quick setup*;
+its row says when a crosshair is held.
 
 Since 4.1 the picture waits less: the motion of a pair of frames starts while the newer frame is still being
 converted to colour, the first seconds of a session no longer run late, and a margin the app gave itself after
@@ -1111,8 +1307,9 @@ No. PushFPS only processes the video coming out of the capture card. Nothing is 
 Yes. PushFPS is free and open source under the GPL-3.0, like Veyra.
 
 **Is there a macOS or Linux version?**
-Yes, as a preview: see [Linux and macOS (preview)](#linux-and-macos-preview). It has PushFPS's own frame
-generation instead of the NVIDIA, AMD and Intel methods, which only exist for Windows.
+Yes, as a preview: see [Linux and macOS (preview)](#linux-and-macos-preview). It has the new design,
+PushFPS's own frame generation and Crosshair Hold, instead of the NVIDIA, AMD and Intel methods, which only
+exist for Windows.
 
 **Where are my settings and profiles stored?**
 Inside the PushFPS folder itself (`%LOCALAPPDATA%\Programs\PushFPS` unless you chose another one), with the
@@ -1155,6 +1352,7 @@ A measurement from your own card helps: [how to take one](docs/BENCHMARKING.md).
 - [x] Game presets with HUD protection and share codes
 - [x] Latency readout on the picture
 - [x] Share clips to Discord
+- [x] Discord status: what you're playing, on your Discord profile
 - [x] Capture card list with tested status and a report form
 - [x] 14 interface languages, light and black appearance modes
 - [x] Automatic HUD detection with a box editor
@@ -1188,6 +1386,15 @@ A measurement from your own card helps: [how to take one](docs/BENCHMARKING.md).
       quick tour for new users, Korean
 - [x] 4.2.1: upscale to my screen, a before/after line that moves in full screen and swaps sides, colour
       above 100% that holds, a wider panel in full screen
+- [x] 4.3: a new design with the picture and quick setup on the home page, an *All* tab in Professional
+      mode and a new start-up animation; Legacy, the design of 4.2, one click away behind the palette
+- [x] 4.3.1: both sides of the new design fold with a button each, Professional mode's categories fold, and
+      a capture card connected from the home page plays there
+- [x] 4.4: Crosshair Hold: the crosshair is kept out of frame generation and put back in every generated
+      frame; an update finishes while another program uses the virtual camera
+- [x] 4.4.5: a translated subtitle stays long enough to read, the PushFlow half precision test starts from the
+      interface, a lighter FSR offered to cards that fall behind; Linux and macOS get the new design and
+      Crosshair Hold
 - [ ] PushFlow timings on real NVIDIA, AMD and Intel cards
 - [ ] Linux and macOS: tested capture cards, recording and going live
 - [ ] Code signing (SignPath Foundation application)
@@ -1197,7 +1404,7 @@ A measurement from your own card helps: [how to take one](docs/BENCHMARKING.md).
 PushFPS has no accounts, analytics or telemetry. It only connects to the internet for the update check (GitHub),
 when you share a clip to your own Discord webhook, when you connect a streaming source, when you go live
 (only to the platforms you chose), and for translation when you download the local model or choose an online
-engine. Reading the text on the picture happens on your PC. Details in [PRIVACY.md](PRIVACY.md).
+engine. The Discord status, if you switch it on, goes to the Discord app on your PC. Reading the text on the picture happens on your PC. Details in [PRIVACY.md](PRIVACY.md).
 
 ## Build from source
 
@@ -1237,7 +1444,11 @@ PushFPS is built on **[Veyra](https://github.com/Likely7/Veyra-NRVideo)** by
 project; Veyra's engine, capture support and streaming sources are still at its core. PushFPS 4.1 is built on
 Veyra 2.2.0, which brought the virtual camera, Dolby Vision, live translated subtitles, streams over RTP and
 UDP with timeshift, and the finer scaling to the window; the quick tour's spotlight and the way a recording is
-cut into parts at a keyframe (4.2) come from it too. Likely7 is on
+cut into parts at a keyframe (4.2) come from it too. PushFPS 4.6 takes the Xbox controller fix, the USB sound
+timing and the virtual camera's safer setup from Veyra 2.2.2, and 4.6.1 the capture sound, Intel recording and
+virtual camera fixes from Veyra 2.2.4. PushFPS 4.8 is built on the engine of Veyra 2.2.5: its reworked frame
+timing, the background switch of settings, hitch fill, the DirectML performance edition of VFG and the latency
+profiles. Likely7 is on
 [X](https://x.com/likely2002) and [YouTube](https://www.youtube.com/@Likely7Ai).
 
 ANR frame generation is **[Apex Neural Rendering](https://github.com/apex-compute/ANR)** by

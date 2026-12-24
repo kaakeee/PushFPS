@@ -14,6 +14,9 @@ namespace veyra::ui {
 // --- capture dialog ----------------------------------------------------------
 // PushFPS: how long a device query may run before the dialog says the devices have not answered.
 static constexpr int kCaptureQuerySlowSeconds = 10;
+// PushFPS: a query still waiting this long is set aside when another one is asked for (a different
+// device chosen, the list refreshed), so one device whose driver never answers cannot hold the dialog.
+static constexpr int kCaptureQueryAsideSeconds = 15;
 static std::vector<source::CaptureDevice> captureAudioDeviceDetails() {
     auto devices = source::CaptureCardSource::deviceDetails(true);
     for (auto& endpoint : source::WasapiAudioInput::devices(true))
@@ -30,7 +33,9 @@ QVariantList QmlPlayerBridge::captureDevices() const {
     QVariantList out;
     for (const auto& d : impl_->captureVideo) {
         const bool native=source::decklink::isPath(d.path);
-        const bool enabled=impl_->prefBool("blackmagicNativeCapture",false);
+        // PushFPS: only where the build has Blackmagic's SDK; without it the native list is always empty and
+        // the switch would hide the card's DirectShow entry too.
+        const bool enabled=source::decklink::builtIn()&&impl_->prefBool("blackmagicNativeCapture",false);
         if(native&&!enabled)continue;
         if(!native&&enabled&&source::isBlackmagicCaptureDevice(d.name,d.path))continue;
         // PushFPS's own virtual camera is its output, never a source (source/PushCaptureDevicePick.h).
@@ -329,6 +334,9 @@ bool QmlPlayerBridge::openCaptureDriverSettings(bool inputSelector) {
     queryCapture(3, i.captureDevice);
     return true;
 }
+// PushFPS: whether this build has the vendors' own capture paths at all (their SDKs are not part of it).
+bool QmlPlayerBridge::captureMagewellBuilt() const { return source::magewell::builtIn(); }
+bool QmlPlayerBridge::captureBlackmagicNativeBuilt() const { return source::decklink::builtIn(); }
 bool QmlPlayerBridge::captureMagewellDevice() const { return source::magewell::isProCaptureDevicePath(impl_->captureDevice); }
 QString QmlPlayerBridge::captureMagewellStatus() const {
     std::wstring runtime;
@@ -429,6 +437,16 @@ void QmlPlayerBridge::tickCapture() {
             veyra::log::warn("capture-ui", std::format("query kind={} still waiting after {} s", i.captureQueryKind, kCaptureQuerySlowSeconds));
             emit captureChanged();
         }
+        // A query set aside keeps its thread until the driver answers; its future is kept on purpose
+        // (std::async's future waits for the thread when destroyed) and its answer is never used.
+        if (i.captureNextQuery && std::chrono::steady_clock::now() - i.captureQueryStarted >= std::chrono::seconds(kCaptureQueryAsideSeconds)) {
+            static auto* setAside = new std::vector<std::future<Impl::CaptureQuery>>();
+            setAside->push_back(std::move(i.captureQuery));
+            i.captureBusy = false;
+            veyra::log::warn("capture-ui", std::format("query kind={} set aside after {} s without an answer; {} set aside in all", i.captureQueryKind, kCaptureQueryAsideSeconds, setAside->size()));
+            auto next = std::move(*i.captureNextQuery); i.captureNextQuery.reset();
+            queryCapture(next.first, std::move(next.second));
+        }
         return;
     }
     auto q = i.captureQuery.get();
@@ -460,7 +478,7 @@ void QmlPlayerBridge::tickCapture() {
         if(allowed(i.capturePrefs.videoPath))pick=i.capturePrefs.videoPath;
         // The two APIs are separate identities. Restore an explicitly used
         // endpoint, or select a unique native endpoint; never map by ordinal.
-        const bool native=i.prefBool("blackmagicNativeCapture",false);
+        const bool native=source::decklink::builtIn()&&i.prefBool("blackmagicNativeCapture",false);
         const auto remembered=wideOf(i.prefs.value(native?"blackmagicNativeLastDevice":"blackmagicDirectShowLastDevice").toString());
         if(pick.empty()&&allowed(remembered))pick=remembered;
         if(pick.empty()&&native){std::vector<std::wstring> candidates;for(const auto& d:i.captureVideo)if(source::decklink::isPath(d.path))candidates.push_back(d.path);if(candidates.size()==1)pick=candidates.front();}
@@ -541,7 +559,7 @@ bool QmlPlayerBridge::startCaptureSession() {
     int device = -1;
     for (size_t k = 0; k < i.captureVideo.size(); ++k) if (i.captureVideo[k].path == i.captureDevice) device = int(k);
     const auto* format = source::selectCapturePixelFormat(i.captureFormatList,i.captureResolutionChoice,i.captureRateChoice,i.captureFormatKey);
-    if(source::decklink::isPath(i.captureDevice)!=i.prefBool("blackmagicNativeCapture",false)&&captureBlackmagicDevice()){
+    if(source::decklink::isPath(i.captureDevice)!=(source::decklink::builtIn()&&i.prefBool("blackmagicNativeCapture",false))&&captureBlackmagicDevice()){
         emit notice(tr("采集接口已切换，请刷新并重新选择设备和格式"),true);return false;
     }
     if(device<0){emit notice(tr("请先选择采集设备和格式"),true);return false;}
@@ -609,6 +627,11 @@ void QmlPlayerBridge::openSourceUri(const std::wstring& uri, const std::wstring&
     if (!impl_->gameModeUri.empty() && uri == impl_->gameModeUri) impl_->aspectMode = 0;
     const bool screen = uri.starts_with(L"screen:");
     veyra::log::info("capture-ui", "open uri " + QString::fromStdWString(uri).toStdString());
+    // (PushFPS 4.3.1) A capture card opened from the home page: the interface decides where the picture
+    // goes ("afterconnect", Main.qml onNavigate). The new design's home page shows the picture and keeps
+    // it; Legacy, a narrow window and whoever asked for it go to Professional mode, which is what this
+    // always asked for by name. A screen capture goes to the picture alone, as before.
+    const QString homeTarget = screen ? QStringLiteral("min") : QStringLiteral("afterconnect");
     openAfterLivePage(screen ? tr("正在开始屏幕捕获…") : tr("正在打开采集设备 · %1").arg(utf8Of(label)), [this, uri] {
         if (impl_->preOpen) impl_->preOpen();
         impl_->engine.previewView({});
@@ -620,7 +643,7 @@ void QmlPlayerBridge::openSourceUri(const std::wstring& uri, const std::wstring&
         impl_->gameModeUri.clear();
         updateGameMode();
         refreshSubtitles({});
-    }, screen ? QStringLiteral("min") : QStringLiteral("pro"));
+    }, homeTarget);
 }
 
 void QmlPlayerBridge::openAfterLivePage(const QString& pending, std::function<void()> open, const QString& homeTarget) {

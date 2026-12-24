@@ -3,6 +3,7 @@
 #include "SessionInbox.h"
 #include <array>
 #include <chrono>
+#include <cstdint>
 #include <memory>
 #include <stop_token>
 #include <string>
@@ -44,6 +45,10 @@ struct NativeSnapshot {
     bool startupRetryAllowed=false; // Only transient RP_IN_USE, never an auth rejection.
     int64_t serverTargetBitrate=-1; // Raw upstream field; diagnostic opt-in only.
     uint64_t qualityReports=0;
+    // The console says it shows something it does not stream (a film app, a protected screen): no
+    // picture comes until it says otherwise. Counted for the log.
+    bool displayBlocked=false;
+    uint64_t displayBlockedEvents=0;
 };
 BackendResult initializeChiaki();
 class ChiakiBackend {
@@ -63,6 +68,12 @@ public:
     BackendResult requestIdr();
     BackendResult submitController(const ControllerState&);
     BackendResult submitLoginPin(std::string_view);
+    // PushFPS: this PC's microphone in the console's voice chat. Owner thread, once connected: the first
+    // call with true sets up Chiaki's Opus encoder and opens the console's microphone channel (nothing
+    // of it exists before), then true unmutes and false mutes.
+    BackendResult setMicrophone(bool live);
+    // Microphone thread: one 10 ms block of 48 kHz 16-bit stereo (480 frames). Dropped unless live.
+    void submitMicrophone(std::int16_t* stereo480) noexcept;
     NativeSnapshot snapshot() const;
     ControllerFeedback takeFeedback();
 private:

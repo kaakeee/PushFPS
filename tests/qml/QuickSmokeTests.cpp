@@ -58,6 +58,14 @@ QtObject {
     property string nrAutoStatus: ""
     property var nodeTimings: ({})
     property var preferences: ({exportStopsPlayback:false})
+    // UpdateChecker as quick setup reads it (4.5.2: installing the optional extras afterwards).
+    property QtObject updates: QtObject {
+        property bool canInstallExtras: false
+        property string installState: "idle"
+        property real installProgress: 0
+        property int extrasAsked: 0
+        function installExtras() { extrasAsked++ }
+    }
     property QtObject liveTranslation: QtObject {
         property bool supported: true
         property bool enabled: false
@@ -65,6 +73,7 @@ QtObject {
         property string sourceLanguage: ""
         property string targetLanguage: "en"
         property bool showOriginal: true
+        property int holdMs: 1500
         property bool modelInstalled: false
         property bool downloading: false
         property real downloadProgress: 0
@@ -106,8 +115,10 @@ QtObject {
     // Off by default, as before these existed: only the low latency test turns them on.
     property bool nvidiaLowLatencyAvailable: false
     property int nvidiaLowLatency: 0
+    property int latencyProfile: 0
     property bool fgLowQueue: false
     property int vrrState: 0
+    property bool vrrAmd: false
     property bool running: false
     property string presentationStatus: ""
     // PushFPS quick setup (tst_push_quick_setup.qml): frame generation, output cap,
@@ -166,6 +177,10 @@ QtObject {
     signal replayChanged()
     // PushFPS optimiser, game presets, latency readout and sharing (src/ui/bridge/PushFps.cpp).
     property string fgBackendName: "dlss"
+    property int fgMotionSource: 1
+    property int flowQuality: 1
+    property int opticalFlowChoice: 0
+    property bool amdFlowHalf: false
     property var fgBackendChoices: [{id: "dlss", label: "DLSS"}]
     property string fgProviderText: ""
     property bool amdNrGpu: false
@@ -481,6 +496,98 @@ QtObject {
     property int performanceReportCopies: 0
     function pushPerformanceReport() { return "report: pushfps-performance" }
     function pushCopyPerformanceReport() { performanceReportCopies++; lastCopiedText = pushPerformanceReport(); return true }
+)qml"
+    // A fifth piece: the redesign.
+    R"qml(    // PushFPS redesign (tst_push_design.qml): what the home page reads beyond the above.
+    property bool captureRecovering: false
+    property string captureSessionSummary: ""
+    property var lastSource: ({})
+    property var moonlight: null
+    property var xbox: null
+    property var ps5Control: ({enabled: false})
+    // PushFPS mouse and keyboard (tst_push_kbm.qml). The maps are remoteplay/PushKbm.h's presets.
+    property var pushKbm: ({built: true, on: false, available: false, captured: false, target: "", releaseName: "F12", waiting: "", waitingText: "", listenControl: -1, listenSlot: -1})
+    // PushFPS Discord status (bridge/PushDiscord.cpp): the connection's state.
+    property var pushDiscord: ({on: false, state: "off", showing: false, picture: false})
+    // PushFPS 4.7 Native mode (tst_push_native.qml): ui/PushNativeMode.h, every call kept in `calls`.
+    property QtObject pushNative: QtObject {
+        property bool installed: true
+        property string version: "1.0.1"
+        property bool packageAvailable: true
+        property string pinnedVersion: "1.0.1"
+        property bool busy: false
+        property bool packageBusy: false
+        property string message: ""
+        property bool messageBad: false
+        property bool accepted: false
+        property var games: []
+        property var calls: []
+        signal settingsChanged(string exe)
+        function refresh() { calls = calls.concat([["refresh"]]) }
+        function acceptNotice() { accepted = true; calls = calls.concat([["accept"]]) }
+        function addGame() { calls = calls.concat([["add"]]) }
+        function addGamePath(exe) { calls = calls.concat([["addPath", exe]]) }
+        function forgetGame(exe) { calls = calls.concat([["forget", exe]]) }
+        function checkGame(exe) { calls = calls.concat([["check", exe]]) }
+        function install(exe, keepOther, playsOffline) { calls = calls.concat([["install", exe, keepOther, playsOffline]]) }
+        function remove(exe) { calls = calls.concat([["remove", exe]]) }
+        function settings(exe) {
+            const own = exe.indexOf("mine.exe") >= 0;   // the installed game of tst_push_native has settings of its own
+            return ({FrameGeneration: own ? 3 : 1, Pacing: 0, HoldStillPixels: 1, NativeHDR: own ? 1 : 0, PaperWhite: own ? 240 : 200, PeakBrightness: 0, Highlights: 0.5, Sharpen: 0, Saturation: 1, FPSLimit: 0, PerformanceOverlay: 0, StartupNotice: 1, Enabled: 1})
+        }
+        function setSetting(exe, key, value) { calls = calls.concat([["set", exe, key, value]]) }
+        function openApp() { calls = calls.concat([["openApp"]]) }
+        function openFolder(exe) { calls = calls.concat([["openFolder", exe]]) }
+        function openWebsite() { calls = calls.concat([["website"]]) }
+        function installPackage() { calls = calls.concat([["installPackage"]]) }
+        function removePackage() { calls = calls.concat([["removePackage"]]) }
+    }
+    property var ps5Profiles: []
+    property var ps5ControlCalls: []
+    property int ps5ControlRestarts: 0
+    function ps5ControlSet(key, value) { ps5ControlCalls = ps5ControlCalls.concat([[key, value]]) }
+    function ps5ControlRestart() { ps5ControlRestarts++ }
+    property int kbmCaptures: 0
+    property var kbmListened: []
+    signal pushKbmBinding(int control, int slot, int code)
+    function pushKbmCapture(on) { kbmCaptures++ }
+    function pushKbmListen(control, slot) { kbmListened = [control, slot]; pushKbm = Object.assign({}, pushKbm, {listenControl: control, listenSlot: slot}) }
+    function pushKbmStopListening() { pushKbm = Object.assign({}, pushKbm, {listenControl: -1, listenSlot: -1}) }
+    function pushKbmInputName(code) {
+        const names = {32: "Space", 27: "Esc", 160: "Left Shift", 162: "Left Ctrl", 164: "Left Alt", 123: "F12", 9: "Tab",
+                       257: "Left mouse button", 258: "Right mouse button", 259: "Middle mouse button", 260: "Mouse back", 261: "Mouse forward",
+                       272: "Wheel up", 273: "Wheel down"}
+        return names[code] || (code >= 65 && code <= 90 ? String.fromCharCode(code) : "Key " + code)
+    }
+    function pushKbmControls() {
+        return ["cross", "circle", "square", "triangle", "up", "down", "left", "right", "l1", "r1", "l2", "r2", "l3", "r3",
+                "options", "view", "create", "home", "moveUp", "moveDown", "moveLeft", "moveRight", "walk"]
+    }
+    function pushKbmPresetMap(id) {
+        const c = ch => ch.charCodeAt(0)
+        const base = {up: [38, 0], down: [40, 0], left: [37, 0], right: [39, 0], l1: [9, 0], r1: [c("Q"), 0], l2: [258, 0], r2: [257, 0],
+                      r3: [c("C"), 259], create: [0, 0], home: [0, 0], moveUp: [c("W"), 0], moveDown: [c("S"), 0], moveLeft: [c("A"), 0],
+                      moveRight: [c("D"), 0], walk: [164, 0], options: [27, c("P")], view: [c("M"), 0]}
+        if (id === "gta6") return Object.assign(base, {cross: [32, 0], circle: [162, 0], square: [c("R"), 0], triangle: [c("F"), c("E")], l3: [160, 0]})
+        if (id === "gta6classic") return Object.assign(base, {cross: [160, 0], circle: [c("R"), 0], square: [32, 0], triangle: [c("F"), c("E")], l3: [162, 0]})
+        if (id === "rdr2") return Object.assign(base, {cross: [160, 0], circle: [c("R"), c("F")], square: [32, 0], triangle: [c("E"), 0], l3: [162, 0],
+                                                       up: [c("H"), 38], left: [c("J"), 37], right: [c("B"), 39], options: [27, c("M")], view: [c("V"), 0]})
+        return ({})
+    }
+    function pushKbmDefaults() { return {on: false, preset: "gta6", sens: 50, vert: 100, dz: 15, curve: 100, invert: false, release: 123, map: pushKbmPresetMap("gta6")} }
+    property var recentFiles: []
+    property string remotePlayHost: ""
+    property int captureDialogs: 0
+    function openCaptureDialog() { captureDialogs++ }
+    function openMoonlightDialog() {}
+    function openNetworkDialog() {}
+    function openPs5Dialog() {}
+    function ps5OpenAccountChecker() {}
+    function ps5FinishSignIn(pasted) {}
+    function openScreenCaptureDialog() {}
+    function openXboxDialog() {}
+    function resumeLastSource() {}
+    function showPlaylist() {}
 })qml", QUrl());
         auto* model = snapshot.create(engine->rootContext());
         if (!model) qFatal("Cannot create explicit component snapshot: %s", qPrintable(snapshot.errorString()));
@@ -492,6 +599,9 @@ QtObject {
         // by Veyra/qmldir. Register it only here to test its real inline controls.
         qmlRegisterType(QUrl::fromLocalFile(QDir(QCoreApplication::applicationDirPath()).filePath(
             QStringLiteral("qml/Veyra/ProPage.qml"))), "VeyraTest", 1, 0, "ProPage");
+        // The home page, likewise (tst_push_design.qml: its three panes in the new design).
+        qmlRegisterType(QUrl::fromLocalFile(QDir(QCoreApplication::applicationDirPath()).filePath(
+            QStringLiteral("qml/Veyra/HomePage.qml"))), "VeyraTest", 1, 0, "HomePage");
         qmlRegisterType(QUrl::fromLocalFile(QDir(QCoreApplication::applicationDirPath()).filePath(
             QStringLiteral("qml/Veyra/Ps5SourceDialog.qml"))), "VeyraTest", 1, 0, "Ps5SourceDialog");
         qmlRegisterType(QUrl::fromLocalFile(QDir(QCoreApplication::applicationDirPath()).filePath(

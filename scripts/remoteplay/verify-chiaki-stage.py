@@ -12,6 +12,8 @@ PATCHES = (
     "0002-chiaki-video-metadata.patch",
     "0003-chiaki-feedback-history.patch",
     "0004-chiaki-pad-proc-no.patch",
+    "0005-chiaki-socket-receive-buffer.patch",
+    "0006-chiaki-display-sink-guard.patch",
 )
 
 

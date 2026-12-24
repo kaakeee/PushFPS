@@ -8,6 +8,8 @@ import "PushGamePresets.js" as Presets
 import "PushCompareClip.js" as CompareClip
 import "PushCrop.js" as Crop
 import "PushUpscale.js" as Upscale
+import "PushKbm.js" as Kbm
+import "PushPadRemap.js" as PadRemap
 
 // PushFPS quick setup: the choices most console players make, above the detailed
 // controls. Every control here only sets existing settings (frame generation on/off,
@@ -55,28 +57,86 @@ VGroup {
     // extra refresh), and on a G-SYNC/FreeSync screen smooth frame pacing with variable refresh
     // (no tearing, no skipped frames, almost no wait below the refresh rate). Frame generation,
     // AI enhancement, HUD lock and pacing repair stay as they are. Turning it off restores what
-    // was set before (preference pushLowestLatency: the saved values as JSON).
+    // was set before (preference pushLowestLatency: the saved values as JSON, with `on` while
+    // the switch is on).
+    // With frame generation off, display sync is Tearing instead: every captured frame is
+    // presented with DXGI_PRESENT_ALLOW_TEARING and never waits for a refresh or for the latency
+    // object (VideoPresenter paces only explicit Vsync). Measured on a 4K 165 Hz screen whose
+    // FreeSync is switched off (vrrState 2) with a 60 FPS capture (RX 9070 XT, clean install,
+    // PresentMon, 28 November 2026): Present to screen 3.9 ms p50 / 6.6 ms p95 with smooth pacing
+    // (V-Sync at the fixed refresh), 0.8 ms / 0.9 ms with tearing (Independent Flip in both). On a
+    // FreeSync / G-SYNC
+    // screen in full screen a tearing present inside the VRR range does not tear (Microsoft
+    // documents VRR through the tearing flag); on a fixed-refresh screen it can. With frame
+    // generation on it stays smooth frame pacing (generated frames need even spacing), and the
+    // sync follows frame generation being switched while this is on (fgSyncFollow below).
     readonly property bool vrrCapable: Number(veyra.vrrState || 0) >= 2
+    readonly property bool lowestLatencyWanted: {
+        try { return JSON.parse(String(veyra.preferences.pushLowestLatency || "{}")).on === true } catch (e) { return false }
+    }
+    readonly property bool lowestLatencySync: veyra.fgEnabled !== true
+        ? veyra.displaySync === 0
+        : (!quick.vrrCapable || (quick.smoothPacing && veyra.variableRefresh === true))
     readonly property bool lowestLatency: (veyra.nvidiaLowLatencyAvailable === true ? Number(veyra.nvidiaLowLatency || 0) > 0 : veyra.fgLowQueue === true)
         && veyra.preferences.pushAutoFullscreen === true
-        && (!quick.vrrCapable || (quick.smoothPacing && veyra.variableRefresh === true))
+        && quick.lowestLatencySync
+    function savedLowestLatency() {
+        let saved = null
+        try { saved = JSON.parse(String(veyra.preferences.pushLowestLatency || "")) } catch (e) { saved = null }
+        return saved && typeof saved === "object" ? saved : null
+    }
+    // The display sync lowest latency asks for with frame generation as it is now.
+    function applyLowestLatencySync() {
+        if (veyra.fgEnabled !== true) {
+            veyra.displaySync = 0
+        } else if (quick.vrrCapable) {
+            quick.setSmoothPacing(true)
+        } else {
+            // Frame generation on, no variable refresh: the sync that was set before (it was
+            // left alone before 4.6 too, so nothing tears with generated frames).
+            const saved = quick.savedLowestLatency()
+            if (saved && typeof saved.display === "number" && typeof saved.rate === "number") {
+                veyra.displaySync = saved.display
+                veyra.variableRefresh = saved.vrr === true
+                veyra.outputRateMode = saved.rate
+            }
+        }
+    }
+    Connections {
+        target: veyra
+        function onFgEnabledChanged() {
+            if (!quick.lowestLatencyWanted) return
+            // Without VRR, frame generation on asks for no sync of its own, so only the tearing
+            // this switch set is put back.
+            if (veyra.fgEnabled === true && !quick.vrrCapable && veyra.displaySync !== 0) return
+            if (veyra.fgEnabled !== true && veyra.displaySync === 0) return
+            quick.applyLowestLatencySync()
+            veyra.logUi("push-latency", "lowest latency follows frame generation fg=" + (veyra.fgEnabled === true) + " displaySync=" + veyra.displaySync)
+        }
+    }
     function setLowestLatency(on) {
         const nvidia = veyra.nvidiaLowLatencyAvailable === true
         if (on) {
             veyra.setPreference("pushLowestLatency", JSON.stringify({
+                on: true,
                 nvidia: Number(veyra.nvidiaLowLatency || 0), queue: veyra.fgLowQueue === true,
                 fullscreen: veyra.preferences.pushAutoFullscreen === true, display: veyra.displaySync,
                 vrr: veyra.variableRefresh === true, rate: veyra.outputRateMode }))
             if (nvidia) veyra.nvidiaLowLatency = 1
             else veyra.fgLowQueue = true
             veyra.setPreference("pushAutoFullscreen", true)
-            if (quick.vrrCapable) quick.setSmoothPacing(true)
-            veyra.logUi("push-latency", "lowest latency on nvidia=" + nvidia + " vrr=" + quick.vrrCapable)
+            quick.applyLowestLatencySync()
+            // Full screen on connect only acts at the next connection; with a picture playing the
+            // window goes full screen now (Main.qml leaves it alone when it already is), or the
+            // switch seems to do nothing (a report after 4.5.0).
+            if (veyra.running === true) veyra.navigate("fullscreen")
+            veyra.logUi("push-latency", "lowest latency on nvidia=" + nvidia + " vrr=" + quick.vrrCapable + " fg=" + (veyra.fgEnabled === true) + " displaySync=" + veyra.displaySync + " playing=" + (veyra.running === true))
             return
         }
-        let saved = null
-        try { saved = JSON.parse(String(veyra.preferences.pushLowestLatency || "")) } catch (e) { saved = null }
-        if (!saved || typeof saved !== "object") saved = { nvidia: 0, queue: false, fullscreen: false }
+        let saved = quick.savedLowestLatency()
+        if (!saved) saved = { nvidia: 0, queue: false, fullscreen: false }
+        saved.on = false
+        veyra.setPreference("pushLowestLatency", JSON.stringify(saved))
         if (nvidia) veyra.nvidiaLowLatency = Number(saved.nvidia || 0) > 0 ? 1 : 0
         else veyra.fgLowQueue = saved.queue === true
         veyra.setPreference("pushAutoFullscreen", saved.fullscreen === true)
@@ -87,14 +147,39 @@ VGroup {
         }
         veyra.logUi("push-latency", "lowest latency off (previous settings restored)")
     }
+    // In a window the desktop compositor (DWM) composes the picture at a refresh and shows it at the next,
+    // so a frame waits up to two refreshes more; full screen with nothing on top lets Windows flip it
+    // straight to the screen. Measured with a 60 FPS capture on a 4K 165 Hz screen (RX 9070 XT, clean
+    // install, PresentMon, 28 November 2026): Present to screen 11.8 to 13.0 ms p50 in a window (Composed:
+    // Flip, with or without Lowest latency), 0.87 ms full screen with Lowest latency (Independent Flip):
+    // two refreshes of 6.1 ms. A card that is in no window (its page is not shown, as the home page in full
+    // screen) is not in a window either. windowedOverride is for tests: -1 reads the window, 0 full screen,
+    // 1 a window.
+    property int windowedOverride: -1
+    readonly property bool playsInWindow: veyra.running === true
+        && (quick.windowedOverride >= 0 ? quick.windowedOverride === 1
+                                        : (quick.Window.window !== null && quick.Window.window.visibility !== Window.FullScreen))
+    readonly property string windowCompositionNote: {
+        if (!quick.playsInWindow) return ""
+        const hz = Number(veyra.displayRefreshHz || 0)
+        return hz > 0 ? qsTr("在窗口中播放时，Windows 桌面合成会让每帧最多多等两次刷新（约 %1 毫秒）；全屏可以省掉。").arg((2000 / hz).toFixed(0))
+                      : qsTr("在窗口中播放时，Windows 桌面合成会让每帧最多多等两次刷新；全屏可以省掉。")
+    }
     readonly property string lowestLatencyHint: {
+        const window = quick.windowCompositionNote
         const ms = Number(quick.liveStats.latencyMs || 0)
         const now = ms > 0 ? qsTr("现在电脑处理延迟 %1 毫秒。").arg(ms.toFixed(0)) : ""
         const capture = Number(quick.liveStats.captureFps || 0)
         const tip = capture > 0 && capture < 100 && (quick.consoleId === "ps5" || quick.consoleId === "ps5pro" || quick.consoleId === "xbox")
                   ? qsTr("主机输出 120 Hz 时每帧还能早约 8 毫秒到达。") : ""
-        if (!quick.lowestLatency) return qsTr("一键减少等待：画质、补帧和 AI 增强都不变")
-        return now + (quick.vrrCapable ? qsTr("单帧队列、全屏、可变刷新已开启。") : qsTr("单帧队列和全屏已开启；屏幕不支持可变刷新，帧同步保持不变以免画面撕裂。")) + tip
+        if (!quick.lowestLatency) return window ? qsTr("一键减少等待：画质、补帧和 AI 增强都不变。") + window
+                                                : qsTr("一键减少等待：画质、补帧和 AI 增强都不变")
+        if (veyra.fgEnabled !== true)
+            // Level 3 or more: VRR can run (FreeSync / G-SYNC switched on); level 2 is a screen
+            // that supports it with it switched off, where a tearing present does tear.
+            return now + (Number(veyra.vrrState || 0) >= 3 ? qsTr("单帧队列和全屏已开启；补帧关闭时每帧一到就显示，不等屏幕刷新，可变刷新范围内不撕裂。")
+                                           : qsTr("单帧队列和全屏已开启；补帧关闭时每帧一到就显示，不等屏幕刷新，画面可能撕裂。")) + window + tip
+        return now + (quick.vrrCapable ? qsTr("单帧队列、全屏、可变刷新已开启。") : qsTr("单帧队列和全屏已开启；屏幕不支持可变刷新，帧同步保持不变以免画面撕裂。")) + window + tip
     }
     objectName: "pushfps-quick-setup"
     // Home shows the short form: no low-latency row and no intro line.
@@ -112,6 +197,42 @@ VGroup {
     // that tab's own enhancement settings; a user asked for them to stand together) and "rest" (everything
     // else, in its Frame Gen tab). A hidden section is hidden as a whole; nothing in a row changes.
     property string scope: ""
+    // Asks the page this card stands in for one of its tabs (Professional mode: "quality", "fg", ...).
+    signal requestTab(string tab)
+    // PushFPS redesign (the new home page; both are what they always were unless a page sets them):
+    // the page shows the card's title itself, pinned over the list (showHeader false), and gives the
+    // six tools a place of its own under the picture (toolsHost: the item they are drawn in, as wide as
+    // that item; toolsHeight is how high they are there). The tools are the same items wherever they
+    // are drawn: nothing about what a tile does or shows changes.
+    property bool showHeader: true
+    property Item toolsHost: null
+    // The short form leaves five rows to Professional mode: smooth frame pacing, the G-SYNC set-up, low
+    // latency, connecting at start-up and full screen on connecting. It is what the home page and
+    // streaming mode always had (`compact`), and what they have in Legacy. The new design shows them
+    // there too (the owner: nothing lost, nothing hidden, no going from page to page for a setting).
+    property bool shortForm: compact
+    readonly property real toolsHeight: toolsGrid.implicitHeight
+    // The sections by name, for a page that lists them (the new home page's index over the list).
+    function sectionItem(id) {
+        for (let i = 0; i < quick.sectionItems.length; ++i)
+            if (quick.sectionItems[i] && quick.sectionItems[i].sectionId === id) return quick.sectionItems[i]
+        return null
+    }
+    // A row by its object name, for a page that scrolls to it (null when it is not shown).
+    function rowItem(name) {
+        const find = item => {
+            if (!item) return null
+            if (item.objectName === name) return item
+            const kids = item.children || []
+            for (let i = 0; i < kids.length; ++i) { const hit = find(kids[i]); if (hit) return hit }
+            return null
+        }
+        for (let i = 0; i < quick.sectionItems.length; ++i) {
+            const hit = find(quick.sectionItems[i])
+            if (hit) return hit.visible ? hit : null
+        }
+        return null
+    }
     readonly property bool scopeMain: quick.scope !== "picture"
     readonly property bool scopePicture: quick.scope !== "rest"
 
@@ -258,7 +379,7 @@ VGroup {
     property real pacingShare: -1
     Timer {
         interval: 1000; repeat: true
-        running: (quick.adaptive || quick.pacingOn || veyra.hudLock === true || veyra.fgBackendName === "pushflow") && veyra.hasSource && veyra.fgEnabled && quick.visible
+        running: (quick.adaptive || quick.pacingOn || veyra.hudLock === true || veyra.fgBackendName === "pushflow" || veyra.preferences.pushCrosshairHold === true || veyra.preferences.pushSubtitleHold === true) && veyra.hasSource && veyra.fgEnabled && quick.visible
         triggeredOnStart: true
         onTriggered: {
             const st = veyra.pushLiveStats()
@@ -569,6 +690,63 @@ VGroup {
         p.v = 1
         return veyra.setPreference("pushProfiles", JSON.stringify(p))
     }
+    // The chosen game profile and the current console's profile follow what is changed while they are
+    // chosen. Until 4.5.1 a profile only held what it was saved with: a change made after choosing it
+    // played on, and the next time the profile was chosen (after a restart or an update, where people
+    // noticed it) the old values came back, which read as "profiles are not saved". A value the quick
+    // setup cannot read just now (a target set by hand in Professional mode, no enhancement layer to read
+    // the look from) keeps what the profile had. Nothing is written for a few seconds after a profile is
+    // applied, so the settings it asked for are not taken back before they have arrived.
+    readonly property string liveProfile: JSON.stringify(quick.snapshot())
+    property double profileQuietUntil: 0
+    property bool keepsProfiles: true   // tests that drive profiles step by step switch it off
+    // A change still waiting is kept before another profile is chosen.
+    function flushProfiles() { if (quick.keepsProfiles && profileKeep.running && Date.now() >= quick.profileQuietUntil) { profileKeep.stop(); quick.keepProfiles() } }
+    function quietProfiles() { quick.profileQuietUntil = Date.now() + 3000; if (quick.keepsProfiles) profileKeep.restart() }
+    onLiveProfileChanged: if (quick.keepsProfiles) profileKeep.restart()
+    Timer {
+        id: profileKeep
+        objectName: "pushfps-profile-keep"
+        interval: 1500
+        onTriggered: {
+            const wait = quick.profileQuietUntil - Date.now()
+            if (wait > 0) { profileKeep.interval = Math.max(100, wait); profileKeep.restart(); return }
+            profileKeep.interval = 1500
+            quick.keepProfiles()
+        }
+    }
+    function mergedSnapshot(old) {
+        const s = quick.snapshot()
+        const out = (old && typeof old === "object") ? JSON.parse(JSON.stringify(old)) : {}
+        for (const k in s) {
+            if (k === "target" && (!quick.fgPossible || ["off", "60", "90", "120", "monitor"].indexOf(s.target) < 0)) continue
+            // What this PC cannot run right now is not read as "off" (applySnapshot skips it the same way).
+            if (k === "enhance" && !quick.nrPossible) continue
+            if (k === "adaptive" && !quick.adaptivePossible) continue
+            if ((k === "pacing" || k === "hudLock") && !quick.ownTechPossible) continue
+            if (k === "lowLatency" && veyra.nvidiaLowLatencyAvailable !== true) continue
+            out[k] = s[k]
+        }
+        return out
+    }
+    // Returns whether anything was written.
+    function keepProfiles() {
+        const p = copyProfiles()
+        const before = JSON.stringify(p)
+        if (!p.consoles || typeof p.consoles !== "object" || Array.isArray(p.consoles)) p.consoles = {}
+        p.consoles[quick.consoleId] = quick.mergedSnapshot(p.consoles[quick.consoleId])
+        if (quick.activeGame.length > 0 && Array.isArray(p.games)) {
+            const i = p.games.findIndex(g => g && g.name === quick.activeGame)
+            if (i >= 0 && p.games[i].console === quick.consoleId) {
+                const g = quick.mergedSnapshot(p.games[i])
+                g.name = p.games[i].name; g.console = p.games[i].console; g.preset = p.games[i].preset || ""
+                p.games[i] = g
+            }
+        }
+        p.v = 1
+        if (JSON.stringify(p) === before) return false
+        return writeProfiles(p)
+    }
     function copyProfiles() { return JSON.parse(JSON.stringify(quick.profiles)) }
     function applySnapshot(s) {
         if (!s) return
@@ -618,6 +796,8 @@ VGroup {
     }
     function switchConsole(id) {
         if (id === quick.consoleId) return
+        quick.flushProfiles()
+        quick.quietProfiles()
         const p = copyProfiles()
         if (!p.consoles || typeof p.consoles !== "object") p.consoles = {}
         p.consoles[quick.consoleId] = snapshot()
@@ -644,6 +824,8 @@ VGroup {
         return writeProfiles(p)
     }
     function applyGame(name) {
+        quick.flushProfiles()
+        quick.quietProfiles()
         const g = quick.games.find(x => x.name === name)
         const p = copyProfiles()
         p.game = g ? name : ""
@@ -697,7 +879,7 @@ VGroup {
 
     // Header: what this card is, and the one-line explanation in the full form.
     ColumnLayout {
-        visible: quick.scopeMain
+        visible: quick.scopeMain && quick.showHeader
         Layout.fillWidth: true
         Layout.topMargin: 12
         Layout.bottomMargin: 2
@@ -761,15 +943,24 @@ VGroup {
         if (veyra.hasSource && !quick.compactPro) veyra.navigate("pro")
         veyra.navigate(dialog)
     }
-    GridLayout {
-        id: toolsGrid
-        objectName: "pushfps-tools-row"
-        visible: quick.scopeMain
+    // (The tools' place in this card. They are drawn in it unless the page gave them another: an item
+    // moved out of a layout and back would come back at its end, so it is this place that stays.)
+    Item {
+        id: toolsSlot
+        visible: quick.scopeMain && quick.toolsHost === null
         Layout.fillWidth: true
         Layout.topMargin: 8
         Layout.bottomMargin: 6
-        // Two equal columns; one in a very narrow panel.
-        columns: width >= 360 ? 2 : 1
+        implicitHeight: toolsGrid.implicitHeight
+    }
+    GridLayout {
+        id: toolsGrid
+        objectName: "pushfps-tools-row"
+        parent: quick.toolsHost !== null ? quick.toolsHost : toolsSlot
+        width: parent ? parent.width : 0
+        visible: quick.scopeMain
+        // Two equal columns; one in a very narrow panel. (Under the new home page's picture: three, or two.)
+        columns: quick.toolsHost !== null ? (width >= 600 ? 3 : 2) : width >= 360 ? 2 : 1
         columnSpacing: 8
         rowSpacing: 8
         PushToolTile {
@@ -853,7 +1044,7 @@ VGroup {
     // comparison clip reads 60. One tap switches to the fixed 60 -> 30 mode (every second sample).
     readonly property bool cadenceMismatch: quick.liveStats.running === true && veyra.fgEnabled === true && quick.baseFps === 30
         && Math.abs(Number(quick.liveStats.captureFps || 0) - 60) < 3 && Number(quick.liveStats.contentFps || 0) > 45
-        && Number(veyra.contentRate) !== 5
+        && Number(veyra.contentRate) !== 5 && Number(veyra.contentRate) !== 6
     // Frame generation health (engine/PushFgHealth.h): frame generation is on and nothing generated
     // is shown, so the picture plays at the game's own frame rate. Shown with its cause for as long
     // as it lasts: 2 the method is not running, 3 the card does not keep up, 4 nothing comes out.
@@ -949,7 +1140,7 @@ VGroup {
     property bool gsyncWanted: false     // the button was pressed; the check is running
     property bool gsyncChecked: false    // a check has finished since the button was pressed
     readonly property bool gsyncUnconfirmed: quick.gsyncTools !== null && veyra.hasSource === true && quick.smoothPacing
-                                             && Number(veyra.vrrState || 0) === 3
+                                             && Number(veyra.vrrState || 0) === 3 && veyra.vrrAmd !== true
     Connections {
         target: quick.gsyncTools
         ignoreUnknownSignals: true
@@ -1038,7 +1229,7 @@ VGroup {
             id: gameRow
             objectName: "pushfps-game-row"
             label: qsTr("游戏配置")
-            hint: quick.activeGame.length > 0 ? "" : qsTr("把当前设置存为某个游戏的配置，之后一键切换")
+            hint: quick.activeGame.length > 0 ? qsTr("此配置会记住你接下来做的更改") : qsTr("把当前设置存为某个游戏的配置，之后一键切换")
             property bool naming: false
             RowLayout {
                 spacing: 4
@@ -1107,6 +1298,71 @@ VGroup {
                 objectName: "pushfps-cadence-fix"
                 text: qsTr("改为 60→30")
                 onClicked: { veyra.contentRate = 5; veyra.logUi("push-quick", "content rate 60->30 from the cadence hint") }
+            }
+        }
+        // PushFPS: the keyboard and mouse as a controller (PushKbmDialog.qml, bridge/PushKbm.cpp). The switch
+        // and the way to the layout; the console only ever sees a controller.
+        VRow {
+            id: kbmRow
+            objectName: "pushfps-kbm-row"
+            readonly property var cfg: Kbm.config(String(veyra.preferences.pushKbm || ""), veyra.pushKbmDefaults())
+            readonly property var kbmState: veyra.pushKbm || ({})
+            readonly property string releaseName: veyra.pushKbmInputName(kbmRow.cfg.release)
+            label: qsTr("鼠标和键盘")
+            help: qsTr("用这台电脑的鼠标和键盘玩主机游戏：主机看到的是一个手柄，手柄也可以同时用（例如用手柄开车，下车后用鼠标瞄准）。用于 PS5 远程游玩、开着“用远程游玩控制 PS5”的采集卡，以及 Xbox 串流。")
+            hint: {
+                switch (Kbm.status(kbmRow.kbmState, kbmRow.cfg.on)) {
+                case "off": return qsTr("已关闭")
+                case "using": return qsTr("正在使用：主机收到的是鼠标和键盘 · 按 %1 交还").arg(kbmRow.releaseName)
+                case "ready": return qsTr("可以开始：点击画面或按 %1").arg(kbmRow.releaseName)
+                }
+                // Waiting: what is missing (a capture card alone cannot press anything on the console).
+                return String(kbmRow.kbmState.waitingText || "") || qsTr("用于 PS5 远程游玩、开着“用远程游玩控制 PS5”的采集卡，以及 Xbox 串流")
+            }
+            hintBelow: true
+            hintColor: Kbm.status(kbmRow.kbmState, kbmRow.cfg.on) === "waiting" && String(kbmRow.kbmState.waiting || "") !== "" ? Theme.warn : Theme.t3
+            RowLayout {
+                spacing: 8
+                VButton {
+                    objectName: "pushfps-kbm-setup"
+                    text: qsTr("按键设置")
+                    onClicked: veyra.navigate("kbm")
+                }
+                VSwitch {
+                    objectName: "pushfps-kbm"
+                    checked: kbmRow.cfg.on
+                    onToggled: v => veyra.setPreference("pushKbm", Kbm.text(Kbm.changed(kbmRow.cfg, "on", v)))
+                }
+            }
+        }
+        // The one step that lets them reach the console, under the row that says what is missing.
+        PushKbmFixRow {
+            objectName: "pushfps-kbm-fix-row"
+            switchedOn: kbmRow.cfg.on
+            kbmState: kbmRow.kbmState
+        }
+        // PushFPS 4.6: the controller's buttons on other buttons (PushPadRemapDialog.qml, issue 47).
+        VRow {
+            id: padRemapRow
+            objectName: "pushfps-padremap-row"
+            readonly property var cfg: PadRemap.config(String(veyra.preferences.pushPadRemap || ""))
+            label: qsTr("手柄按键")
+            help: qsTr("PS 键、摇杆和触控板上的手指保持不变。用于 PS5 远程游玩、开着“用远程游玩控制 PS5”的采集卡，以及 Xbox 串流。")
+            hint: !padRemapRow.cfg.on ? qsTr("把手柄上的按键换到别的按键上：主机收到的是换过的按键")
+                 : PadRemap.moved(padRemapRow.cfg) > 0 ? qsTr("已换 %1 个按键").arg(PadRemap.moved(padRemapRow.cfg)) : qsTr("还没有换任何按键")
+            hintBelow: true
+            RowLayout {
+                spacing: 8
+                VButton {
+                    objectName: "pushfps-padremap-edit"
+                    text: qsTr("更改")
+                    onClicked: veyra.navigate("padremap")
+                }
+                VSwitch {
+                    objectName: "pushfps-padremap"
+                    checked: padRemapRow.cfg.on
+                    onToggled: v => veyra.setPreference("pushPadRemap", PadRemap.text(PadRemap.withOn(padRemapRow.cfg, v)))
+                }
             }
         }
     }
@@ -1202,6 +1458,16 @@ VGroup {
                 onPicked: id => veyra.vfgQuality = Number(id)
             }
         }
+        // The VFG performance edition (4.8, PushVfgPerfRow.qml): off unless switched on.
+        PushVfgPerfRow {
+            name: "pushfps-vfg-perf"
+            visible: quick.fgPossible && !quick.proPage && veyra.fgBackendName === "vfg"
+        }
+        // Hitch fill (4.8, PushHitchFillRow.qml): off unless switched on.
+        PushHitchFillRow {
+            name: "pushfps-hitch-fill"
+            visible: quick.fgPossible && !quick.proPage && veyra.fgBackendName === "vfg"
+        }
         VRow {
             objectName: "pushfps-adaptive-row"
             visible: !quick.proPage   // Professional mode's own list has this switch
@@ -1245,7 +1511,7 @@ VGroup {
         // latency, but frame generation output can skip a frame and repeat the next).
         VRow {
             objectName: "pushfps-smooth-row"
-            visible: !quick.compact
+            visible: !quick.shortForm
             label: qsTr("流畅帧同步")
             help: qsTr("等屏幕刷新再显示每一帧，并把输出限制在屏幕刷新率：补出来的每一帧都完整显示，玩起来和录像一样流畅。屏幕支持 G-SYNC/FreeSync 时会请求可变刷新，几乎不增加延迟")
             hint: quick.screenLimitedTarget
@@ -1263,7 +1529,7 @@ VGroup {
         VRow {
             objectName: "pushfps-gsync-row"
             // Once checked with nothing left to set, the row goes: the driver's report is then all there is.
-            visible: !quick.compact && quick.gsyncUnconfirmed && veyra.preferences.pushGsyncChecked !== true
+            visible: !quick.shortForm && quick.gsyncUnconfirmed && veyra.preferences.pushGsyncChecked !== true
                      && (!quick.gsyncChecked || quick.gsyncWanted || quick.gsyncTools.busy || quick.gsyncTools.canRepair)
             label: "G-SYNC"
             help: qsTr("屏幕支持可变刷新时，画面一准备好屏幕就刷新：不撕裂，每一帧显示的时间都一样长。NVIDIA 驱动要为每个程序单独允许窗口和全屏 G-SYNC")
@@ -1290,24 +1556,49 @@ VGroup {
         VRow {
             id: enhanceRow
             objectName: "pushfps-enhance-row"
-            // In Professional mode's Quality tab the page's own enhancement card stands right under this
-            // section and has the switch: a setting once per page.
-            visible: !(quick.proPage && quick.scope === "picture")
+            // (4.2.2) Shown on every page again. 4.2.1 left it out of Professional mode's picture card
+            // because that page's own enhancement card has a switch; but that switch cannot be used
+            // until a layer exists, and this one adds the first layer. With no layer the enhancement
+            // could not be switched on in Professional mode at all (a user: "the toggle and option is gone").
             label: qsTr("AI 画面增强")
             help: qsTr("用 AI 去掉采集卡压缩造成的色块和噪点，让细节更清楚。和补帧无关，可以单独开关")
             // Not possible: the reason, and when the card could run it but its files were left out at
             // installation (they are the installer's optional extras), how to get them.
             readonly property var support: Support.status(veyra, "nr")
+            // (4.5.2) Its files left out at installation: one button installs them (UpdateChecker::installExtras,
+            // the signed update path for the version installed, with the installer's optional extras).
+            readonly property var updates: veyra.updates || null
+            readonly property bool extrasOffered: !quick.nrPossible && support.missingFiles === true
+                                                  && updates !== null && updates.canInstallExtras === true
+            readonly property string installing: updates ? String(updates.installState || "") : ""
+            readonly property bool busy: installing === "verifying" || installing === "downloading" || installing === "installing"
             hint: quick.nrPossible ? qsTr("关闭时只做补帧。开启后每帧都经过 NVIDIA 神经渲染（DLSS 5 NR）增强，画面更清晰，但更耗 GPU")
-                                   : (support.reason || "") + (support.missingFiles === true
-                                       ? " " + qsTr("它属于安装时可选的实验性附加组件：重新运行 Install-PushFPS.cmd，询问时回答 y 即可，设置会保留") : "")
+                  : extrasOffered && busy ? (installing === "downloading"
+                        ? qsTr("正在下载… %1%").arg(Math.round(Number(updates.installProgress || 0) * 100))
+                        : installing === "installing" ? qsTr("正在启动安装程序；PushFPS 会自动关闭，装好后重新打开")
+                        : qsTr("正在验证签名…"))
+                  : extrasOffered ? qsTr("安装时没有选择它的组件。点「安装」即可补装：PushFPS 会关闭，下载并安装组件后重新打开，设置会保留")
+                  : (support.reason || "") + (support.missingFiles === true
+                        ? " " + qsTr("它属于安装时可选的实验性附加组件：重新运行 Install-PushFPS.cmd，询问时回答 y 即可，设置会保留") : "")
             hintBelow: !quick.nrPossible && support.missingFiles === true
-            VSwitch {
-                objectName: "pushfps-enhance"
-                enabled: quick.nrPossible
-                opacity: enabled ? 1 : 0.4
-                checked: veyra.nrAnyEnabled
-                onToggled: checked => quick.setEnhancement(checked)
+            RowLayout {
+                spacing: 8
+                VButton {
+                    objectName: "pushfps-enhance-install"
+                    visible: enhanceRow.extrasOffered
+                    text: qsTr("安装")
+                    primary: true
+                    enabled: !enhanceRow.busy
+                    opacity: enabled ? 1 : 0.5
+                    onClicked: enhanceRow.updates.installExtras()
+                }
+                VSwitch {
+                    objectName: "pushfps-enhance"
+                    enabled: quick.nrPossible
+                    opacity: enabled ? 1 : 0.4
+                    checked: veyra.nrAnyEnabled
+                    onToggled: checked => quick.setEnhancement(checked)
+                }
             }
         }
         // The enhancement's look (shown while AI picture enhancement is on).
@@ -1456,11 +1747,14 @@ VGroup {
                 }
             }
         }
-        // PushFPS 4.2.1: upscale to my screen. Not on Professional mode's page: the upscaler's own card
-        // stands in the same tab there.
+        // PushFPS 4.2.1: upscale to my screen. Until 4.2.2 it was left out on Professional mode's page,
+        // whose own upscaler card stands in the same tab. That card's switch answers for the upscaler
+        // chosen now: on a card without NVIDIA's upscalers it is greyed out until another one is picked in
+        // the list under it, which reads as "upscaling cannot be used here". This row takes an upscaler
+        // the card can run, so it stands on every page (the 4.2.2 lesson: a switch is never hidden as a
+        // duplicate while the other one cannot be used in every state).
         VRow {
             objectName: "pushfps-upscale-row"
-            visible: !quick.proPage
             label: qsTr("放大到屏幕")
             help: qsTr("采集的画面比屏幕小时，全屏只是把它拉大，看起来发软。开启后由显卡把画面放大到屏幕分辨率，边缘和文字更清晰，也更吃显卡。放大方式可以在专业模式的「画质」里更换")
             hint: quick.upscaleHint
@@ -1513,6 +1807,20 @@ VGroup {
             }
         }
     }
+    // (4.2.2) Professional mode's Frame Gen tab had AI picture enhancement until 4.2.1 moved the Picture
+    // section to the Quality tab. Someone who looks for it here is told where it is and taken there.
+    VRow {
+        objectName: "pushfps-picture-moved-row"
+        visible: quick.proPage && quick.scope === "rest"
+        label: qsTr("AI 画面增强")
+        hint: qsTr("开关、风格、微调和其他画面设置现在都在「画质」页")
+        VButton {
+            objectName: "pushfps-picture-moved-open"
+            ghost: true
+            text: qsTr("打开")
+            onClicked: quick.requestTab("quality")
+        }
+    }
     PushSection {
         id: secHud
         sectionId: "hud"
@@ -1521,6 +1829,63 @@ VGroup {
         summary: quick.sectionSummary("hud")
         open: quick.sectionOpen("hud")
         onToggled: open => quick.setSectionOpen("hud", open)
+        // Crosshair Hold (pipeline/PushOverlay.h): off unless switched on. The crosshair is found in the middle of the
+        // screen, taken out of what frame generation is given and laid back over what it makes. For every method the
+        // graph runs itself (NVIDIA VFG, AMD FRC, PushFlow, DLSS frame generation, FSR): not XeSS, not ANR.
+        VRow {
+            id: crosshairHold
+            objectName: "pushfps-crosshair-row"
+            visible: !quick.proPage   // Professional mode's own list has this switch
+            label: qsTr("准星保持")
+            help: qsTr("准星静止而背后的画面在动时，补帧会把准星当成背景一起移动：它从原位消失，在两侧各出现一个较淡的重影。开启后，PushFPS 在屏幕中央找出准星，补帧前先把它从画面里取出，补帧后再原样放回。准星刚出现或其线条正在收放时，需要先静止片刻才会被识别。")
+            readonly property int holdState: Number(quick.liveStats.crosshairHoldState || 0)
+            // What the engine says it holds (pixels of the zone in the frame sampled last): the row says whether the
+            // pass really runs and whether it has a crosshair, never only that the switch is on.
+            readonly property int holdPixels: Number(quick.liveStats.crosshairHoldPixels || 0)
+            readonly property bool on: veyra.preferences.pushCrosshairHold === true
+            readonly property bool methodOk: ["vfg", "amdfrc", "pushflow", "dlss", "fsr3", "fsr4"].indexOf(veyra.fgBackendName) >= 0
+            hint: !quick.ownTechPossible ? (quick.fgPossible ? qsTr("XeSS 自己生成画面，不能同时使用") : (Support.status(veyra, "frame-generation").reason || ""))
+                : on && !methodOk ? qsTr("这种补帧方式暂不支持，请换一种补帧方式")
+                : on && holdState === 2 ? qsTr("没能在这台电脑上启动，补帧照常运行（原因见日志）")
+                : on && holdState === 1 ? (holdPixels > 0 ? qsTr("正在运行：已找到准星，补出的每一帧里都原样放回")
+                                                           : qsTr("正在运行：画面中央还没有找到准星（背后的画面动起来才会识别）"))
+                : on ? qsTr("已开启：有画面播放并且补帧开启后开始运行")
+                : qsTr("已关闭：画面移动时准星可能闪烁或出现重影")
+            VSwitch {
+                objectName: "pushfps-crosshair"
+                enabled: quick.ownTechPossible && veyra.fgEnabled
+                opacity: enabled ? 1 : 0.4
+                checked: quick.ownTechPossible && crosshairHold.on   // by id: a row's control is not the row's direct child
+                onToggled: checked => veyra.setPreference("pushCrosshairHold", checked)
+            }
+        }
+        // Subtitle Hold (pipeline/PushOverlay.h, subtitleZoneFor): the same machinery in the band along the bottom where
+        // a game draws its subtitles. Off unless switched on: not every player uses subtitles.
+        VRow {
+            id: subtitleHold
+            objectName: "pushfps-subtitle-row"
+            visible: !quick.proPage   // Professional mode's own list has this switch
+            label: qsTr("字幕保持")
+            help: qsTr("字幕静止而背后的画面在动时（例如高速开车），补帧会把字幕当成背景一起拉动，文字会上下拖影、出现重影。开启后，PushFPS 在屏幕下方找出字幕，补帧前先把它从画面里取出，补帧后再原样放回。新的一行字幕出现时，需要先静止片刻才会被识别。不用字幕时不必开启。")
+            readonly property int holdState: Number(quick.liveStats.subtitleHoldState || 0)
+            readonly property int holdPixels: Number(quick.liveStats.subtitleHoldPixels || 0)
+            readonly property bool on: veyra.preferences.pushSubtitleHold === true
+            readonly property bool methodOk: ["vfg", "amdfrc", "pushflow", "dlss", "fsr3", "fsr4"].indexOf(veyra.fgBackendName) >= 0
+            hint: !quick.ownTechPossible ? (quick.fgPossible ? qsTr("XeSS 自己生成画面，不能同时使用") : (Support.status(veyra, "frame-generation").reason || ""))
+                : on && !methodOk ? qsTr("这种补帧方式暂不支持，请换一种补帧方式")
+                : on && holdState === 2 ? qsTr("没能在这台电脑上启动，补帧照常运行（原因见日志）")
+                : on && holdState === 1 ? (holdPixels > 0 ? qsTr("正在运行：已找到字幕，补出的每一帧里都原样放回")
+                                                           : qsTr("正在运行：屏幕下方还没有找到字幕（背后的画面动起来才会识别）"))
+                : on ? qsTr("已开启：有画面播放并且补帧开启后开始运行")
+                : qsTr("已关闭：画面快速移动时字幕可能拖影")
+            VSwitch {
+                objectName: "pushfps-subtitle"
+                enabled: quick.ownTechPossible && veyra.fgEnabled
+                opacity: enabled ? 1 : 0.4
+                checked: quick.ownTechPossible && subtitleHold.on   // by id: a row's control is not the row's direct child
+                onToggled: checked => veyra.setPreference("pushSubtitleHold", checked)
+            }
+        }
         // The still rule (pipeline/PushHudStill.h): off unless switched on (since 4.0.1). What stands still in front of a
         // moving picture keeps its real pixels in generated frames, with every method the graph runs.
         VRow {
@@ -1582,9 +1947,27 @@ VGroup {
                 onToggled: checked => quick.setLowestLatency(checked)
             }
         }
+        // The engine's latency profile (4.8, Veyra 2.2.5): how much room frame generation keeps for a game that
+        // drops a frame now and then. Balanced is what it is unless chosen.
+        VRow {
+            objectName: "pushfps-latency-profile-row"
+            label: qsTr("延迟与顺滑")
+            help: qsTr("游戏偶尔掉一帧时，补帧可以多留一点余量把那一下垫平，也可以不留余量、让延迟保持最低。「均衡」是默认；「最低延迟」余量最小；「最顺滑」余量最大，延迟也最高。")
+            readonly property int profile: Number(veyra.latencyProfile || 0)
+            hint: profile === 1 ? qsTr("最低延迟：游戏掉帧时那一下更容易看出来")
+                : profile === 2 ? qsTr("最顺滑：游戏掉帧时更平稳，延迟更高")
+                : qsTr("均衡：延迟和顺滑各让一步")
+            hintBelow: true
+            VSeg {
+                objectName: "pushfps-latency-profile"
+                options: [{ id: "1", label: qsTr("最低延迟") }, { id: "0", label: qsTr("均衡") }, { id: "2", label: qsTr("最顺滑") }]
+                current: String(Number(veyra.latencyProfile || 0))
+                onPicked: id => veyra.latencyProfile = Number(id)
+            }
+        }
         VRow {
             objectName: "pushfps-low-latency-row"
-            visible: !quick.compact
+            visible: !quick.shortForm
             label: quick.nvidiaLatency ? qsTr("英伟达低延迟") : qsTr("低延迟队列")
             help: quick.nvidiaLatency ? qsTr("减少在显卡里排队等待的画面，从按下按键到画面反应更快。只在 NVIDIA 显卡上可用")
                                       : qsTr("只让一帧画面排队等待屏幕，而不是三帧：从按下按键到画面反应更快。任何显卡都能用")
@@ -1690,7 +2073,7 @@ VGroup {
         // settings, or the last stream) and PushFPS's fullscreen-on-connect (Main.qml).
         VRow {
             objectName: "pushfps-auto-connect-row"
-            visible: !quick.compact
+            visible: !quick.shortForm
             label: qsTr("启动时自动连接")
             hint: qsTr("打开 PushFPS 时直接连接上次的采集卡（沿用上次的设置）或串流")
             VSwitch {
@@ -1701,13 +2084,29 @@ VGroup {
         }
         VRow {
             objectName: "pushfps-auto-fullscreen-row"
-            visible: !quick.compact
+            visible: !quick.shortForm
             label: qsTr("连接后自动全屏")
             hint: qsTr("采集卡或串流画面出现时进入全屏；按 F11 或 Esc 退出")
             VSwitch {
                 objectName: "pushfps-auto-fullscreen"
                 checked: veyra.preferences.pushAutoFullscreen === true
                 onToggled: v => veyra.setPreference("pushAutoFullscreen", v)
+            }
+        }
+        // (4.3.1) The new design's home page shows the picture, so a capture card connected from it
+        // plays there (Main.qml staysHomeOnConnect). Whoever would rather land in Professional mode,
+        // as before, says so here. Legacy's home page has no picture and always goes there: no row.
+        VRow {
+            objectName: "pushfps-connect-pro-row"
+            visible: !quick.shortForm && Theme.modern
+            label: qsTr("连接采集卡后打开专业模式")
+            hint: veyra.preferences.pushAutoFullscreen === true
+                  ? qsTr("“连接后自动全屏”已开启：连接后总是进入专业模式并全屏")
+                  : qsTr("关闭时留在首页，画面显示在首页中间")
+            VSwitch {
+                objectName: "pushfps-connect-pro"
+                checked: veyra.preferences.pushConnectToPro === true
+                onToggled: v => veyra.setPreference("pushConnectToPro", v)
             }
         }
     }

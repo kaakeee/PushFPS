@@ -16,6 +16,9 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "ExportLayout.js" as ExportLayout
+import "PushShell.js" as PushShell
+import "PushCompareClip.js" as CompareClip
+import "EffectSupport.js" as Support
 
 Window {
     id: root
@@ -46,6 +49,8 @@ Window {
     // node configuration is active, so the dock never drops into the list UI.
     function goPageTarget(p) { return p === "pro" && veyra.nodeMode === 1 ? "node" : p }
     function goPage(p) { page = goPageTarget(p) }
+    // PushFPS 4.7: PushFPS Native's package is installed (its page and navigation entry exist only then).
+    readonly property bool nativeInstalled: !!veyra.pushNative && veyra.pushNative.installed === true
     // Test switches from the command line (main.cpp, G0.3); empty in normal use.
     readonly property var test: typeof vyTest !== "undefined" ? vyTest : ({})
     readonly property real testAspect: test.aspect !== undefined ? test.aspect : 0
@@ -54,6 +59,14 @@ Window {
         interval: 400; repeat: true
         running: root.test.compare !== undefined
         onTriggered: if (veyra.hasSource && veyra.compareMode !== 2) { veyra.compareMode = 2; veyra.setCompareSplitAt(Number(root.test.compare)) }
+    }
+    // PushFPS redesign (screenshots only, --tab home-preview with a source on the command line): back to the
+    // home page once the picture plays, to photograph the new home page with its live preview.
+    Timer {
+        interval: 3000
+        repeat: true
+        running: root.test.tab === "home-preview"
+        onTriggered: if (veyra.hasSource && root.page !== "home") root.goPage("home")
     }
     readonly property bool cinema: page === "min"
     // Maximized behaves like fullscreen for geometry: the screen owns the size,
@@ -77,6 +90,47 @@ Window {
     Binding { target: Theme; property: "backdropLevel"; value: veyra.preferences.backdrop !== undefined ? veyra.preferences.backdrop : 1 }
     // PushFPS appearance: default, black or light (设置 → 外观, or --theme for screenshots).
     Binding { target: Theme; property: "mode"; value: root.test.theme !== undefined ? root.test.theme : (veyra.preferences.pushTheme || "default") }
+    // PushFPS redesign: the new design unless Legacy was chosen (the palette button's Appearance panel,
+    // preference pushDesign; --pref pushDesign=legacy for screenshots).
+    Binding { target: Theme; property: "design"; value: veyra.preferences.pushDesign === "legacy" ? "legacy" : "new" }
+    // The new design's shell: a title bar, the named navigation and a status strip stand around the
+    // pages, which keep their ids, their contents and their own picture rectangles (videoRect adds
+    // where the pages stand). Not in cinema, where the picture is the window, and not in full screen:
+    // there everything is as it always was, the dock included.
+    readonly property bool shellShown: Theme.modern && !fullscreen && page !== "min" && test.portableUpdateProbe !== true
+    // The navigation shows its icons alone in a narrow window, and (4.3.1) wherever the title bar's
+    // button folded it. The button is not offered where the window's width has already decided.
+    // (The rules are PushShell.js, which is tested without Qt: no test loads this window.)
+    readonly property bool navForcedSlim: PushShell.navForcedSlim(width)
+    readonly property bool navCollapsed: veyra.preferences.pushNavCollapsed === true
+    readonly property bool navSlim: PushShell.navSlim(width, veyra.preferences)
+    // (4.3.1) The settings side of a page: quick setup on the home page's three panes, the panel in
+    // Professional mode. One choice for both, made with the title bar's other button.
+    readonly property bool sideCollapsed: PushShell.sideCollapsed(veyra.preferences)
+    readonly property bool sideOffered: PushShell.sideOffered(page, homePage.threePane)
+    // (4.3.1) A capture card connected from the new home page plays there: that page shows the
+    // picture now. Not while full screen on connecting is on (Professional mode is the page that
+    // goes full screen with its panel over the picture), and not where a user asked for Professional
+    // mode. Legacy and a window too narrow for the three panes have no picture on the home page.
+    readonly property bool staysHomeOnConnect: PushShell.staysHomeOnConnect(Theme.modern, homePage.threePane, veyra.preferences)
+    readonly property real shellLeft: shellShown ? (navSlim ? Theme.shellNavSlim : Theme.shellNav) : 0
+    readonly property real shellTop: shellShown ? Theme.shellHeader : 0
+    readonly property real shellBottom: shellShown ? Theme.shellStatus : 0
+    onShellShownChanged: Qt.callLater(videoHost.syncRect)
+    onNavSlimChanged: Qt.callLater(videoHost.syncRect)
+    function pageName(p) {
+        switch (p) {
+        case "home": return qsTr("首页")
+        case "pro": return qsTr("专业模式")
+        case "node": return qsTr("节点模式")
+        case "live": return qsTr("直播模式")
+        case "watch": return qsTr("视频播放模式")
+        case "native": return qsTr("Native 模式")
+        case "exp": return qsTr("导出")
+        case "set": return qsTr("设置")
+        default: return ""
+        }
+    }
 
     // Cinema geometry: the main window ends at the picture. The independent pill
     // can extend below it without leaving an opaque strip in this window.
@@ -245,34 +299,54 @@ Window {
         case "pro":
             // Share the page's responsive header, transport and status dimensions.
             // A second fixed-height formula let the HWND cover the playback bar.
-            return proPage.videoViewport
+            return onPages(proPage.videoViewport)
         case "node":
-            return nodePage.videoViewport
+            return onPages(nodePage.videoViewport)
         case "exp":
-            return ExportLayout.calculate(width, height, exportPage.compactTab).video
+            return onPages(ExportLayout.calculate(pages.width, pages.height, exportPage.compactTab).video)
         case "live":
             // PushFPS streaming mode: the preview card (StudioLayout.js).
-            return studioPage.videoViewport
+            return onPages(studioPage.videoViewport)
         case "watch":
             // PushFPS video playback mode: the picture beside its controls.
-            return watchPage.videoViewport
+            return onPages(watchPage.videoViewport)
+        case "home":
+            // PushFPS redesign: the new home page has the picture in its middle (legacy has none: 0 x 0).
+            return Theme.modern ? onPages(homePage.videoViewport) : { x: 0, y: 0, width: 0, height: 0 }
         default:
             return { x: 0, y: 0, width: 0, height: 0 }
         }
     }
+    // A page's own rectangle, in the window's coordinates: the pages stand inside the new design's
+    // shell. Without the shell (legacy, cinema, full screen) the pages fill the window and this adds 0.
+    function onPages(r) { return { x: r.x + pages.x, y: r.y + pages.y, width: r.width, height: r.height } }
 
     // Pages live for the whole session so switching never loses a half-edited
     // chain; only the visible page owns the video window.
     Item {
         id: pages
         anchors.fill: parent
+        anchors.leftMargin: root.shellLeft
+        anchors.topMargin: root.shellTop
+        anchors.bottomMargin: root.shellBottom
+        onXChanged: videoHost.syncRect()
+        onYChanged: videoHost.syncRect()
+        onWidthChanged: videoHost.syncRect()
+        onHeightChanged: videoHost.syncRect()
         // In fullscreen the picture covers the page, and the native video window
         // passes the pointer through: a hidden page control must not take a click
         // meant for the picture.
         visible: !root.fullscreen || root.page === "home" || root.page === "set" || root.quickPanelShown
         // Each page is shown while current or while sinking out; the sinking one
         // takes no input (.page.leave { pointer-events: none }).
-        HomePage { id: homePage; pageId: "home"; home: pages; topInset: dock.pinned && !homePage.sunset ? 40 : 0; onRequestPage: p => root.goPage(p); onRequestOnboarding: root.startTour("home") }
+        HomePage {
+            id: homePage; pageId: "home"; home: pages; topInset: !Theme.modern && dock.pinned && !homePage.sunset ? 40 : 0
+            onRequestPage: p => root.goPage(p); onRequestOnboarding: root.startTour("home")
+            // PushFPS redesign: the new home page has the picture in its middle.
+            onVideoViewportChanged: if (root.page === "home" && !root.fullscreen) videoHost.syncRect()
+            onRequestFullscreen: { root.goPage("min"); Qt.callLater(root.toggleFullscreen) }
+            onRequestAppearance: dialogs.open("appearance")
+        }
         MinimalPage {
             id: minPage
             pageId: "min"
@@ -311,6 +385,8 @@ Window {
                 veyra.selectedNrLayer = index
                 veyra.selectedColourLayer = index
                 proPage.tab = type === "color" ? "color" : "quality"
+                // (4.3.1) What is asked for stands in the panel: a hidden settings side is shown for it.
+                if (root.sideCollapsed) veyra.setPreference("pushSideCollapsed", false)
                 root.page = "pro"
             }
         }
@@ -326,6 +402,13 @@ Window {
                 root.goPage("set")
                 Qt.callLater(() => settingsPage.scrollToObject(row))
             }
+        }
+        // PushFPS 4.7: Native mode (PushFPS Native for PC games), while its package is installed.
+        PushNativePage {
+            id: nativePage
+            pageId: "native"
+            home: pages
+            onRequestPage: p => root.goPage(p)
         }
         StudioPage {
             id: studioPage
@@ -346,10 +429,53 @@ Window {
         }
     }
 
+    // PushFPS redesign: the shell. None of it lies over a page or over the picture.
+    PushTitleBar {
+        id: shellBar
+        visible: root.shellShown
+        x: 1; y: 1
+        width: parent.width - 2
+        height: Theme.shellHeader - 1
+        pageName: root.pageName(root.page)
+        maximized: root.maximized
+        onRequestMinimize: root.showMinimized()
+        onRequestMaximize: root.toggleMaximized()
+        onRequestClose: root.close()
+        onRequestMove: root.startSystemMove()
+        navCollapsed: root.navCollapsed
+        navToggleShown: !root.navForcedSlim
+        sideCollapsed: root.sideCollapsed
+        sideToggleShown: root.sideOffered
+        onRequestToggleNav: veyra.setPreference("pushNavCollapsed", !root.navCollapsed)
+        onRequestToggleSide: veyra.setPreference("pushSideCollapsed", !root.sideCollapsed)
+    }
+    PushSidebar {
+        id: shellNav
+        visible: root.shellShown
+        x: 1; y: Theme.shellHeader
+        width: root.shellLeft - 1
+        height: parent.height - Theme.shellHeader - 1
+        slim: root.navSlim
+        // The node page is the professional mode's node view.
+        currentPage: root.page === "node" ? "pro" : root.page
+        onRequestPage: p => root.goPage(p)
+        onRequestAppearance: dialogs.open("appearance")
+        nativeShown: root.nativeInstalled
+    }
+    PushStatusStrip {
+        id: shellStatus
+        visible: root.shellShown
+        x: root.shellLeft; y: parent.height - Theme.shellStatus
+        width: parent.width - root.shellLeft - 1
+        height: Theme.shellStatus - 1
+    }
+
     // The five dialogs sit above the pages and below the dock's own tooltips.
     DialogHost {
         id: dialogs
         anchors.fill: parent
+        // PushFPS redesign: the Appearance panel's way to the full settings.
+        onRequestAppearanceSettings: { dialogs.close(); settingsPage.section = "look"; root.goPage("set") }
         onboardingActive: root.onboardingActive
         // The dialogs open the source through the bridge; show the picture.
         onStartPs5: if (root.page === "home") root.goPage("min")
@@ -372,6 +498,8 @@ Window {
         if (onboarding.visible) return
         dialogs.close()
         root.goPage("home")
+        // (4.3.1) The tour points at quick setup: a hidden settings side is shown again for it.
+        if (root.sideCollapsed) veyra.setPreference("pushSideCollapsed", false)
         onboarding.steps = pushTour.steps({ enhance: homePage.tourOffers("enhance") })
         veyra.logUi("push-tour", "start source=" + source + " steps=" + onboarding.steps.length)
         // Offered by itself only once; from then on it starts when asked for.
@@ -442,7 +570,10 @@ Window {
     // The dock floats above every page and retracts on its own.
     TopDock {
         id: dock
+        // (PushFPS redesign: where the new design's shell stands, its navigation and title bar do the dock's work.)
+        visible: !root.shellShown
         anchors.horizontalCenter: parent.horizontalCenter
+        nativeShown: root.nativeInstalled
         // The node page is the professional mode's node view.
         currentPage: root.page === "node" ? "pro" : root.page
         maximized: root.maximized || root.fullscreen
@@ -615,6 +746,13 @@ Window {
         if (!fullscreen && veyra.fullscreenMemorySafe === false) {
             toast.show(qsTr("本次播放检测到全屏显存持续增长，请使用窗口播放；重新打开片源后可再次测试全屏。"), true)
             veyra.logUi("ui-fullscreen", "blocked after sustained video-memory growth")
+            return
+        }
+        // (4.3.1) A picture playing on the new home page: full screen is that picture, not that page.
+        // The same two steps the page's own Fullscreen button takes (onRequestFullscreen above).
+        if (!fullscreen && PushShell.fullScreenLeavesHome(page, Theme.modern, veyra.hasSource === true)) {
+            goPage("min")
+            Qt.callLater(root.toggleFullscreen)
             return
         }
         fullLocked = false
@@ -858,6 +996,27 @@ Window {
             veyra.moonlightCapture(true)
         }
     }
+    // PushFPS: a click on the picture gives the keyboard and mouse to the console (PushKbm.cpp), once they are
+    // switched on and a PS5 or Xbox session can take them; while switched on and nothing can take them yet
+    // (a capture card without PS5 controller control) the bridge says what is missing instead. While they
+    // are given, clicks go to the console.
+    TapHandler {
+        enabled: veyra.pushKbm && veyra.pushKbm.on === true && veyra.pushKbm.captured !== true && dialogs.dialog === ""
+        property bool pressOnCover: false
+        property bool pressOnPicture: false
+        onPressedChanged: if (pressed) {
+            pressOnCover = root.overVideoCover(point.scenePosition)
+            pressOnPicture = root.pictureContains(point.scenePosition)
+        }
+        onTapped: eventPoint => {
+            const p = eventPoint.position
+            if (pressOnCover || !pressOnPicture) return
+            if (root.page !== "min" && root.page !== "pro" && root.page !== "node" && root.page !== "home") return
+            if (p.x < videoHost.x || p.y < videoHost.y || p.x > videoHost.x + videoHost.width
+                || p.y > videoHost.y + videoHost.height) return
+            veyra.pushKbmCapture(true)
+        }
+    }
     // Stream statistics on and off. While a PC stream has the keyboard, the capture filter sees the keys
     // first and toggles the same switch.
     Shortcut {
@@ -885,7 +1044,8 @@ Window {
         // an open dialog, which lives in the main window below it.
         cinema: root.cinema && !root.fullscreen
         pillTop: (root.maximized ? root.height : root.pictureHeight) - 46
-        shown: !root.onboardingActive && veyra.hasSource && !screenCrop.editing && !root.pillHidden && !veyra.gameInputActive && (root.fullscreen ? root.fullControls && !root.fullLocked
+        shown: !root.onboardingActive && veyra.hasSource && !screenCrop.editing && !root.pillHidden && !veyra.gameInputActive
+               && !(veyra.pushKbm && veyra.pushKbm.captured === true) && (root.fullscreen ? root.fullControls && !root.fullLocked
                                                    : root.cinema && root.shownPage === "min"
                                                      && root.leavingPage === "" && dialogs.dialog === ""
                                                      && root.visibility !== Window.Minimized)
@@ -904,6 +1064,34 @@ Window {
     function setPillHidden(hidden) {
         veyra.setPreference("cinePillHidden", hidden)
         toast.show(hidden ? qsTr("播放条已隐藏 · 鼠标移到顶部，点胶囊里的眼睛可重新打开") : qsTr("播放条已显示"), false)
+    }
+    // PushFPS keyboard toggles (4.5.3). Kept here, so a test of the page can call them too.
+    function keyToggleLatency() {
+        const on = veyra.preferences.pushLatencyOverlay !== true
+        veyra.setPreference("pushLatencyOverlay", on)
+        toast.show(on ? qsTr("延迟读数已显示") : qsTr("延迟读数已隐藏"), false)
+    }
+    function keyCompareClip() {
+        // A running comparison clip stops; any other recording is left alone and said.
+        const state = veyra.recordingState || {}
+        if (veyra.recording === true && state.compare === true) { veyra.stopRecording("compare-shortcut"); return }
+        if (veyra.recording === true) { toast.show(qsTr("正在录制：先停止录制，再录对比片段"), true); return }
+        if (veyra.pushStartCompareClip(CompareClip.startSeconds(veyra.preferences), CompareClip.layout(veyra.preferences)))
+            toast.show(qsTr("对比片段已开始 · 再按一次停止"), false)
+    }
+    function keyToggleFg() {
+        const on = veyra.fgEnabled !== true
+        veyra.fgEnabled = on
+        toast.show(on ? qsTr("补帧已开启") : qsTr("补帧已关闭"), false)
+    }
+    function keyToggleEnhance() {
+        if (!Support.available(veyra, "nr")) { toast.show(qsTr("这台电脑现在不能使用 AI 画面增强"), true); return }
+        const on = veyra.nrAnyEnabled !== true
+        if (on) {
+            if (veyra.nrLayers.length === 0) veyra.addEffect("nr")
+            else veyra.setAllNrEnabled(true)
+        } else if (veyra.nrLayers.length > 0) veyra.setAllNrEnabled(false)
+        toast.show(on ? qsTr("AI 画面增强已开启") : qsTr("AI 画面增强已关闭"), false)
     }
     function toggleLock() {
         fullLocked = !fullLocked
@@ -931,6 +1119,40 @@ Window {
         autoRepeat: false
         enabled: veyra.hasSource === true
         onActivated: { if (dialogs.dialog === "readtext") dialogs.readTextAgain(); else dialogs.open("readtext") }
+    }
+    // PushFPS (4.5.3): what a player wants without leaving full screen (设置 → 快捷键). Each says what it did.
+    Shortcut {
+        objectName: "pushfps-key-latency"
+        sequence: veyra.shortcuts.latencyOverlay || ""
+        autoRepeat: false
+        onActivated: root.keyToggleLatency()
+    }
+    // PushFPS voice chat: this PC's microphone in a PS5 stream (Ps5SourceDialog "电脑麦克风").
+    Shortcut {
+        objectName: "pushfps-key-mic"
+        sequence: veyra.shortcuts.micMute || ""
+        autoRepeat: false
+        enabled: !!veyra.ps5 && veyra.ps5.mic === true && veyra.ps5.active === true
+        onActivated: veyra.ps5ToggleMicMute()
+    }
+    Shortcut {
+        objectName: "pushfps-key-compare"
+        sequence: veyra.shortcuts.compareClip || ""
+        autoRepeat: false
+        enabled: veyra.hasSource === true
+        onActivated: root.keyCompareClip()
+    }
+    Shortcut {
+        objectName: "pushfps-key-fg"
+        sequence: veyra.shortcuts.fgToggle || ""
+        autoRepeat: false
+        onActivated: root.keyToggleFg()
+    }
+    Shortcut {
+        objectName: "pushfps-key-enhance"
+        sequence: veyra.shortcuts.enhanceToggle || ""
+        autoRepeat: false
+        onActivated: root.keyToggleEnhance()
     }
     Shortcut {
         sequence: veyra.shortcuts.toggleMode
@@ -1087,9 +1309,18 @@ Window {
             onboarding.close()
             // PushFPS: the first-run tour, asked for from anywhere.
             if (p === "tour") { root.startTour("navigate"); return }
+            // (4.5.1) Check my setup's "full screen" for lower latency: the shortcut's own step, dialogs closed.
+            if (p === "fullscreen") { dialogs.close(); if (!root.fullscreen) root.toggleFullscreen(); return }
+            // (4.3.1) A capture card was connected from the home page: the bridge asks where the
+            // picture goes. The new home page shows it; everywhere else it is Professional mode.
+            if (p === "afterconnect") {
+                if (root.staysHomeOnConnect) veyra.logUi("ui-page", "a capture card connected from the home page plays there")
+                else root.goPage("pro")
+                return
+            }
             // A dialog key opens the dialog; anything else is a page.
             if (p === "network" || p === "capture" || p === "ps5" || p === "moonlight" || p === "xbox" || p === "screen"
-                || p === "subtitle" || p === "translation" || p === "audio" || p === "save" || p === "manage" || p === "optimize" || p === "games" || p === "hud" || p === "latencyguide" || p === "crop" || p === "stream" || p === "compare" || p === "record" || p === "micfilters" || p === "layout" || p === "frameinput" || p === "qualitytest" || p === "latencytest" || p === "crash" || p === "cardtest" || p === "diagnose" || p === "readtext") {
+                || p === "subtitle" || p === "translation" || p === "audio" || p === "save" || p === "manage" || p === "optimize" || p === "games" || p === "hud" || p === "latencyguide" || p === "crop" || p === "stream" || p === "compare" || p === "record" || p === "micfilters" || p === "layout" || p === "frameinput" || p === "qualitytest" || p === "latencytest" || p === "crash" || p === "cardtest" || p === "diagnose" || p === "readtext" || p === "kbm" || p === "padremap") {
                 dialogs.open(p)
                 return
             }
@@ -1191,14 +1422,27 @@ Window {
         anchors.fill: parent
         z: 1000
         active: false
-        sourceComponent: PushIntro {
+        // PushFPS redesign: each design has its own (the new one: PushIntroModern.qml, the logo on the new graphite).
+        sourceComponent: Theme.modern ? modernIntro : sunsetIntro
+        onLoaded: item.target = root.introTarget()
+    }
+    Component {
+        id: sunsetIntro
+        PushIntro {
             skipText: qsTr("单击或按任意键跳过")
             musicClock: () => { const s = vyMusic.position(); return s >= 0 ? s * 1000 : -1 }
             onFrame: target = root.introTarget()
             onRevealHome: homePage.introHold = false
             onFinished: root.endIntro()
         }
-        onLoaded: item.target = root.introTarget()
+    }
+    Component {
+        id: modernIntro
+        PushIntroModern {
+            skipText: qsTr("单击或按任意键跳过")
+            onRevealHome: homePage.introHold = false
+            onFinished: root.endIntro()
+        }
     }
     function introTarget() {
         const w = homePage.wordmarkItem
@@ -1244,7 +1488,7 @@ Window {
             root.page = veyra.initialPage === "pro" && veyra.nodeMode === 1 ? "node" : veyra.initialPage
         if (root.test.tab === "tuning") homePage.showTuning()
         else if (root.test.tab !== undefined && root.page === "set") settingsPage.section = root.test.tab  // PushFPS: settings section for screenshots
-        else if (root.test.tab !== undefined) proPage.tab = root.test.tab
+        else if (root.test.tab !== undefined && root.test.tab !== "home-preview") proPage.tab = root.test.tab
         if (root.testAspect > 0) root.fitToFilm(root.testAspect)
         if (root.test.dialog !== undefined) dialogs.open(root.test.dialog)
         videoHost.syncRect()

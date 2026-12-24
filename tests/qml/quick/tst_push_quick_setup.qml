@@ -28,6 +28,8 @@ Item {
         name: "PushQuickSetup"
         when: windowShown
         function init() {
+            quick.keepsProfiles = false; quick.profileQuietUntil = 0
+            Theme.design = "legacy"; quick.compact = false   // (a test that left the new design or the short form on would change every later one)
             veyra.preferences = ({exportStopsPlayback: false})
             veyra.fgMultiplier = 1
             veyra.fgEnabled = false
@@ -51,6 +53,7 @@ Item {
             veyra.aspectMode = 0
             quick.screenAspectOverride = 0
             veyra.audioSyncMode = 0; veyra.audioSyncLive = false; veyra.audioCompensationMs = 0
+            veyra.running = false; quick.windowedOverride = -1
         }
         function cleanup() { init() }
         function control(name) { const c = findChild(quick, name); verify(c !== null, name); return c }
@@ -175,7 +178,7 @@ Item {
             for (const id of ids) { control("pushfps-section-" + id); verify(quick.sectionOpen(id), id + " is open until folded") }
             // Each row is in the section it belongs to.
             const where = { "pushfps-console-row": "setup", "pushfps-game-fps-row": "setup", "pushfps-target-row": "fg", "pushfps-smooth-row": "fg",
-                            "pushfps-enhance-row": "picture", "pushfps-crop-row": "picture", "pushfps-hudlock-row": "hud", "pushfps-hudstill-row": "hud",
+                            "pushfps-enhance-row": "picture", "pushfps-crop-row": "picture", "pushfps-hudlock-row": "hud", "pushfps-hudstill-row": "hud", "pushfps-crosshair-row": "hud",
                             "pushfps-lowest-latency-row": "latency", "pushfps-lipsync-row": "latency", "pushfps-auto-connect-row": "start" }
             for (const row in where) {
                 const section = quick.sectionItems.find(s => s.sectionId === where[row])
@@ -202,9 +205,117 @@ Item {
             quick.applyTarget("off")
             verify(quick.sectionSummary("fg").length > 0 && quick.sectionSummary("fg") !== "120 FPS")
         }
+        // A folded section takes no room, however the fold got there: animated, or in one step (reduced
+        // motion, or a frame that took longer than the animation). A layout keeps the size an item has when
+        // its implicit height is 0 and nothing else says how high it should be, so a fold that reached 0 in
+        // one step stayed as high as it was: the section read as folded and its rows were still drawn.
+        function test_a_folded_section_takes_no_room() {
+            const fold = control("pushfps-section-fold-picture")
+            tryVerify(function() { return fold.height > 100 }, 3000, "open: the rows have their room (" + fold.height + ")")
+            const was = Theme.reduced
+            Theme.reduced = true
+            quick.setSectionOpen("picture", false)
+            tryVerify(function() { return fold.height < 0.5 }, 3000, "folded in one step: no room (" + fold.height + ")")
+            quick.setSectionOpen("picture", true)
+            tryVerify(function() { return fold.height > 100 }, 3000, "opened again in one step (" + fold.height + ")")
+            Theme.reduced = was
+            quick.setSectionOpen("picture", false)
+            tryVerify(function() { return fold.height < 0.5 }, 3000, "folded with its animation: no room (" + fold.height + ")")
+            quick.setSectionOpen("picture", true)
+            tryVerify(function() { return fold.height > 100 }, 3000, "opened again (" + fold.height + ")")
+        }
+        // 4.3.1: a capture card connected from the new home page plays there; whoever would rather land in
+        // Professional mode says so in the Connecting section. Legacy always goes there and has no such row.
+        function test_mouse_and_keyboard_row_switches_and_opens_the_layout() {
+            const row = control("pushfps-kbm-row"), sw = control("pushfps-kbm")
+            veyra.pushKbm = ({built: true, on: false, available: false, captured: false, target: "", releaseName: "F12", listenControl: -1, listenSlot: -1})
+            verify(quick.sectionItems.find(s => s.sectionId === "setup").holds("pushfps-kbm-row"), "it stands in the console and game section")
+            verify(!sw.checked, "off until switched on")
+            compare(row.hint, qsTr("已关闭"))
+            sw.toggled(true)
+            const saved = JSON.parse(veyra.preferences.pushKbm)
+            verify(saved.on === true && saved.map.cross[0] === 32, "switched on with the GTA 6 keys")
+            tryVerify(function() { return sw.checked }, 3000)
+            veyra.pushKbm = Object.assign({}, veyra.pushKbm, {available: true})
+            compare(row.hint, qsTr("可以开始：点击画面或按 %1").arg("F12"))
+            let page = ""
+            const opened = function(p) { page = p }
+            veyra.navigate.connect(opened)
+            control("pushfps-kbm-setup").clicked()
+            veyra.navigate.disconnect(opened)
+            compare(page, "kbm", "the layout opens in its own window")
+            sw.toggled(false)
+            verify(JSON.parse(veyra.preferences.pushKbm).on === false)
+        }
+        // 4.6 (issue 47): the controller's buttons on other buttons, a row under the keyboard's.
+        function test_controller_buttons_row_switches_and_opens_its_window() {
+            const row = control("pushfps-padremap-row"), sw = control("pushfps-padremap")
+            verify(quick.sectionItems.find(s => s.sectionId === "setup").holds("pushfps-padremap-row"), "it stands in the console and game section")
+            verify(!sw.checked, "off until switched on")
+            compare(row.hint, qsTr("把手柄上的按键换到别的按键上：主机收到的是换过的按键"))
+            sw.toggled(true)
+            compare(JSON.parse(veyra.preferences.pushPadRemap).on, true)
+            compare(row.hint, qsTr("还没有换任何按键"))
+            veyra.setPreference("pushPadRemap", JSON.stringify({ on: true, map: { cross: "circle", circle: "cross" } }))
+            compare(row.hint, qsTr("已换 %1 个按键").arg(2))
+            let page = ""
+            const opened = function(p) { page = p }
+            veyra.navigate.connect(opened)
+            control("pushfps-padremap-edit").clicked()
+            veyra.navigate.disconnect(opened)
+            compare(page, "padremap", "the layout opens in its own window")
+            sw.toggled(false)
+            const saved = JSON.parse(veyra.preferences.pushPadRemap)
+            verify(saved.on === false && saved.map.cross === "circle", "switched off, the layout is kept")
+        }
+        // 4.5.7: a capture card alone cannot press anything on the console; the row says so and the row under it
+        // switches on PS5 controller control (or opens PS5 streaming to pair the PS5 first).
+        function test_mouse_and_keyboard_say_what_is_missing_under_the_row() {
+            const row = control("pushfps-kbm-row"), sw = control("pushfps-kbm"), fixRow = control("pushfps-kbm-fix-row")
+            veyra.ps5ControlCalls = []
+            veyra.ps5Profiles = [{id: "p", label: "PS5"}]
+            veyra.pushKbm = ({built: true, on: false, available: false, captured: false, target: "", releaseName: "F12", waiting: "", waitingText: "", listenControl: -1, listenSlot: -1})
+            sw.toggled(true)
+            veyra.pushKbm = Object.assign({}, veyra.pushKbm, {on: true, waiting: "capture-off", waitingText: "turn on PS5 controller control"})
+            compare(row.hint, "turn on PS5 controller control")
+            tryVerify(function() { return fixRow.visible }, 3000, "the fix stands under the row")
+            verify(quick.sectionItems.find(s => s.sectionId === "setup").holds("pushfps-kbm-fix-row"), "in the same section")
+            control("pushfps-kbm-fix").clicked()
+            compare(veyra.ps5ControlCalls.length, 1, "PS5 controller control switched on")
+            veyra.pushKbm = Object.assign({}, veyra.pushKbm, {available: true, waiting: "", waitingText: ""})
+            tryVerify(function() { return !fixRow.visible }, 3000)
+            compare(row.hint, qsTr("可以开始：点击画面或按 %1").arg("F12"))
+            sw.toggled(false)
+            veyra.ps5Profiles = []
+        }
+        function test_professional_mode_on_connecting_is_a_choice_of_the_new_design() {
+            const row = control("pushfps-connect-pro-row"), sw = control("pushfps-connect-pro")
+            verify(!Theme.modern && !row.visible, "Legacy: no row, it has no picture on its home page")
+            Theme.design = "new"
+            tryVerify(function() { return row.visible }, 3000, "the new design offers it")
+            verify(!sw.checked, "off until chosen: the picture plays on the home page")
+            verify(quick.sectionItems.find(s => s.sectionId === "start").holds("pushfps-connect-pro-row"), "it stands in the Connecting section")
+            sw.toggled(true)
+            compare(veyra.preferences.pushConnectToPro, true)
+            tryVerify(function() { return sw.checked }, 3000)
+            sw.toggled(false)
+            compare(veyra.preferences.pushConnectToPro, false)
+            // With full screen on connecting the row says that this decides it.
+            const plain = row.hint
+            veyra.setPreference("pushAutoFullscreen", true)
+            tryVerify(function() { return row.hint !== plain && row.hint.length > 0 }, 3000)
+            veyra.setPreference("pushAutoFullscreen", false)
+            compare(row.hint, plain)
+            // The short form leaves the Connecting section out, this row with it.
+            quick.compact = true
+            tryVerify(function() { return !row.visible }, 3000)
+            quick.compact = false
+            Theme.design = "legacy"
+            tryVerify(function() { return !row.visible }, 3000)
+        }
         // Each page shows a setting once: what the page beside the quick setup has itself is left to that page.
         function test_each_page_shows_a_setting_once() {
-            const proOwned = ["pushfps-adaptive-row", "pushfps-pacing-row", "pushfps-hudstill-row", "pushfps-hudlock-row"]
+            const proOwned = ["pushfps-adaptive-row", "pushfps-pacing-row", "pushfps-hudstill-row", "pushfps-hudlock-row", "pushfps-crosshair-row"]
             for (const row of proOwned) verify(control(row).visible, row + " on its own")
             verify(control("pushfps-compare-clip").visible && control("pushfps-stream").visible)
             // Professional mode: its own list under the quick setup has these switches and the method.
@@ -228,6 +339,7 @@ Item {
         }
         // 4.2.1: Professional mode has the quick setup as two cards (the Picture section in its Quality tab,
         // the rest in its Frame Gen tab). A card shows its part and nothing of the other.
+        SignalSpy { id: wantedTabs; target: quick; signalName: "requestTab" }
         function test_scope_shows_one_part_of_the_quick_setup() {
             const head = id => control("pushfps-section-" + id)
             const sections = ["setup", "fg", "hud", "latency", "start"]
@@ -241,19 +353,34 @@ Item {
             for (const id of sections) verify(!head(id).visible, id + " is not in the picture card")
             verify(!control("pushfps-target-row").visible && !control("pushfps-lowest-latency-row").visible)
             verify(head("picture").visible && control("pushfps-crop-row").visible, "the Picture section is")
-            verify(!control("pushfps-enhance-row").visible, "the page's own enhancement card under it has the switch")
-            verify(!control("pushfps-upscale-row").visible, "and its own upscaler card the upscaling")
+            // 4.2.2: the on/off row is in the picture card too. The page's own enhancement card cannot switch
+            // the enhancement on before a layer exists; this switch adds the first layer.
+            verify(control("pushfps-enhance-row").visible && control("pushfps-enhance").enabled, "the enhancement's own switch stands in the picture card")
+            verify(!control("pushfps-picture-moved-row").visible, "nothing to point at from the picture card itself")
+            veyra.nrLayers = []; veyra.nrAnyEnabled = false
+            const before = veyra.nrLayers.length
+            control("pushfps-enhance").toggled(true)
+            verify(veyra.nrLayers.length > before || veyra.nrAnyEnabled === true, "switched on with no layer yet: a layer is added")
+            verify(control("pushfps-upscale-row").visible, "upscale to my screen stands here too: the page's own upscaler card cannot be switched on for an upscaler the card cannot run")
             veyra.nrAnyEnabled = true
             veyra.nrLayers = [{index: 1, runtime: 2, tone: 1, structure: 1}]
             tryVerify(function() { return control("pushfps-look-row").visible && control("pushfps-fine-row").visible }, 3000, "the look and the fine-tuning stand in the picture card")
             quick.scope = "rest"
             verify(quick.scopeMain && !quick.scopePicture)
+            // 4.2.2: the other card says where the picture's settings went and opens that tab.
+            verify(control("pushfps-picture-moved-row").visible)
+            wantedTabs.clear()
+            control("pushfps-picture-moved-open").clicked()
+            compare(wantedTabs.count, 1)
+            compare(wantedTabs.signalArguments[0][0], "quality")
             verify(control("pushfps-tools-row").visible && head("setup").visible && control("pushfps-target-row").visible)
             verify(!head("picture").visible && !control("pushfps-crop-row").visible && !control("pushfps-look-row").visible && !control("pushfps-fine-row").visible,
                    "nothing of the picture in the other card")
             quick.scope = ""
             verify(control("pushfps-enhance-row").visible && control("pushfps-look-row").visible && control("pushfps-tools-row").visible, "one card again: everything")
+            verify(!control("pushfps-picture-moved-row").visible, "one card: nothing moved")
             quick.compactPro = false
+            verify(!control("pushfps-picture-moved-row").visible, "the home page never shows the pointer")
             verify(control("pushfps-upscale-row").visible)
         }
         // 4.2.1: upscale to my screen (PushUpscale.js has the rules; tests/js runs them one by one).
@@ -310,9 +437,10 @@ Item {
             veyra.srBackendChoices = wasChoices
             veyra.sourceHeight = 2160; quick.screenHighOverride = 2160
             verify(!quick.upscaleGains && row.hint.indexOf("2160") < 0)
-            // Professional mode's page has the upscaler's own card.
+            // Professional mode's page has the upscaler's own card, and this row beside it: that card's
+            // switch is greyed out while the upscaler chosen is one the graphics card cannot run.
             quick.compactPro = true
-            verify(!row.visible)
+            verify(row.visible)
             quick.compactPro = false
             veyra.videoSrQuality = wasQuality; veyra.srTargetIndex = wasTarget; veyra.sourceHeight = wasHigh
             veyra.srEnabled = false
@@ -592,6 +720,36 @@ Item {
             compare(quick.games.length, 0)
             compare(quick.activeGame, "")
         }
+        function test_a_chosen_profile_keeps_what_is_changed_afterwards() {
+            quick.setGameFps("30")
+            quick.applyTarget("120")
+            verify(quick.saveGame("Racer"))
+            quick.keepsProfiles = true
+            // A change made while the profile is chosen is written back to it (after a short wait).
+            quick.applyTarget("60")
+            tryVerify(function() { return quick.games.length === 1 && quick.games[0].target === "60" }, 5000)
+            compare(quick.games[0].name, "Racer")
+            compare(quick.games[0].console, "ps5")
+            compare(quick.profiles.consoles.ps5.target, "60", "the console's own profile follows too")
+            // Another choice in quick succession: what was waiting is kept first.
+            quick.applyTarget("off")
+            quick.applyGame("")
+            compare(quick.games[0].target, "off")
+            compare(quick.activeGame, "")
+            // With no game chosen, the game profile is left alone.
+            quick.applyTarget("120")
+            tryVerify(function() { return quick.profiles.consoles.ps5.target === "120" }, 8000)
+            compare(quick.games[0].target, "off")
+            // A target set by hand in Professional mode (none of the quick choices) keeps the profile's own.
+            quick.applyGame("Racer")
+            veyra.outputCustomFps = 75
+            veyra.fgEnabled = true; veyra.fgMultiplier = 3; veyra.outputRateMode = 2
+            compare(quick.currentTarget, "")
+            wait(4800)
+            compare(quick.games[0].target, "off")
+            quick.keepsProfiles = false
+            quick.deleteGame("Racer")
+        }
         function test_game_profile_applies_its_preset() {
             veyra.presets = [{index: 0, name: "Default"}, {index: 3, name: "Sharp"}]
             veyra.currentPresetName = "Sharp"
@@ -776,6 +934,35 @@ Item {
             verify(quick.nrPossible)
             verify(row.hint.indexOf(how) < 0)
         }
+        function test_missing_enhancement_files_are_installed_with_one_button() {
+            const row = control("pushfps-enhance-row")
+            const button = control("pushfps-enhance-install")
+            const before = veyra.effectCapabilities
+            const asked = veyra.updates.extrasAsked
+            veyra.effectCapabilities = ({ nr: { available: false, reason: "missing files", missingFiles: true } })
+            // Not an installed copy that can repeat its install (portable, or the extras are there): the old words.
+            veyra.updates.canInstallExtras = false
+            verify(!row.extrasOffered, "no button without an install to repeat")
+            verify(row.hint.indexOf("Install-PushFPS.cmd") > 0)
+            veyra.updates.canInstallExtras = true
+            verify(row.extrasOffered)
+            verify(button.enabled)
+            verify(row.hint.indexOf("Install-PushFPS.cmd") < 0, "the button says it: " + row.hint)
+            button.clicked()
+            compare(veyra.updates.extrasAsked, asked + 1)
+            veyra.updates.installState = "downloading"
+            veyra.updates.installProgress = 0.42
+            verify(!button.enabled, "one install at a time")
+            verify(row.hint.indexOf("42") >= 0, "the progress is shown: " + row.hint)
+            veyra.updates.installState = "idle"
+            veyra.updates.installProgress = 0
+            // A card that cannot run it: no button, whatever the installer could do.
+            veyra.effectCapabilities = ({ nr: { available: false, reason: "needs another card", missingFiles: false } })
+            verify(!row.extrasOffered)
+            veyra.effectCapabilities = before
+            verify(!row.extrasOffered, "nothing to install once it runs")
+            veyra.updates.canInstallExtras = false
+        }
         function test_frame_generation_that_shows_no_frames_is_said_with_its_cause() {
             // engine/PushFgHealth.h reports it through pushLiveStats: 2 the method is not running,
             // 3 the card does not keep up, 4 nothing generated is shown.
@@ -886,6 +1073,26 @@ Item {
             tools.canRepair = false; tools.changed()
             tryVerify(() => !row.visible, 2000, "nothing left to set: the row goes")
             compare(veyra.preferences.pushGsyncChecked, true, "and that is remembered")
+            veyra.vrrState = 0; veyra.displaySync = 2; veyra.variableRefresh = false
+            veyra.nvidiaVrrProfile = null
+            tools.destroy()
+        }
+
+        // FreeSync: a level answered by the AMD driver never offers NVIDIA's G-SYNC set-up.
+        function test_gsync_row_is_not_offered_for_amd_freesync() {
+            const tools = gsyncMock.createObject(root)
+            veyra.nvidiaVrrProfile = tools
+            veyra.hasSource = true
+            veyra.displaySync = 1; veyra.variableRefresh = true; veyra.outputRateMode = 1
+            veyra.vrrState = 3; veyra.vrrAmd = true
+            const row = findChild(root, "pushfps-gsync-row")
+            verify(row, "the row exists")
+            wait(50)
+            verify(!quick.gsyncUnconfirmed, "FreeSync requested: nothing for NVIDIA's profile tools to set")
+            verify(!row.visible, "FreeSync requested: no G-SYNC set-up")
+            veyra.vrrAmd = false
+            // (the row itself may stay hidden: an earlier test remembered pushGsyncChecked)
+            tryVerify(() => quick.gsyncUnconfirmed, 2000, "the same level from the NVIDIA driver asks for the set-up")
             veyra.vrrState = 0; veyra.displaySync = 2; veyra.variableRefresh = false
             veyra.nvidiaVrrProfile = null
             tools.destroy()
@@ -1054,6 +1261,86 @@ Item {
             verify(!sw.enabled)
         }
 
+        // Subtitle Hold: off unless switched on (not everyone uses subtitles), its own switch apart from Crosshair
+        // Hold's, and the row says what the engine says.
+        function test_subtitle_hold_is_off_unless_switched_on() {
+            const was = veyra.fgBackendName
+            veyra.fgEnabled = true; veyra.fgMultiplier = 2; veyra.fgBackendName = "vfg"
+            const row = control("pushfps-subtitle-row"), sw = control("pushfps-subtitle")
+            verify(row.visible, "on the home page, in the HUD section")
+            verify(!row.on && !sw.checked, "off by default")
+            const off = row.hint
+            verify(off.length > 0 && row.help.length > 0)
+            sw.toggled(true)
+            compare(veyra.preferences.pushSubtitleHold, true); verify(row.on && sw.checked && row.hint !== off)
+            verify(veyra.preferences.pushCrosshairHold !== true, "Crosshair Hold is not switched with it")
+            const waiting = row.hint
+            veyra.liveStats = ({ running: true, subtitleHoldState: 1, subtitleHoldPixels: 0 }); quick.liveStats = veyra.liveStats
+            const looking = row.hint
+            verify(looking !== waiting, "a pass that runs and has found no subtitles says so")
+            veyra.liveStats = ({ running: true, subtitleHoldState: 1, subtitleHoldPixels: 5000 }); quick.liveStats = veyra.liveStats
+            verify(row.hint !== looking && row.hint !== waiting, "a pass that holds subtitles says so")
+            // Crosshair Hold's state is not Subtitle Hold's.
+            veyra.liveStats = ({ running: true, crosshairHoldState: 1, crosshairHoldPixels: 240 }); quick.liveStats = veyra.liveStats
+            compare(row.hint, waiting)
+            veyra.fgBackendName = "anr"; verify(!row.methodOk && sw.checked, "with ANR it says so and keeps the choice")
+            veyra.fgBackendName = was
+            veyra.liveStats = ({}); quick.liveStats = veyra.liveStats
+            sw.toggled(false)
+            compare(veyra.preferences.pushSubtitleHold, false); verify(!row.on && !sw.checked)
+        }
+        // Crosshair Hold: off unless switched on, its own switch, and it says when the method chosen cannot use it.
+        function test_crosshair_hold_is_off_unless_switched_on() {
+            const was = veyra.fgBackendName
+            veyra.fgEnabled = true; veyra.fgMultiplier = 2; veyra.fgBackendName = "vfg"
+            const row = control("pushfps-crosshair-row"), sw = control("pushfps-crosshair")
+            verify(row.visible, "on the home page, in the HUD section")
+            // Nothing saved: off, and it says so.
+            verify(!row.on && !sw.checked, "off by default")
+            const off = row.hint
+            verify(off.length > 0 && row.help.length > 0)
+            // Switched on it is saved as on. With nothing playing it says it is on, never that it runs.
+            sw.toggled(true)
+            compare(veyra.preferences.pushCrosshairHold, true); verify(row.on && sw.checked && row.hint !== off)
+            const waiting = row.hint
+            // The row says what the engine says: the pass runs and has no crosshair yet, or it runs and holds one.
+            veyra.liveStats = ({ running: true, crosshairHoldState: 1, crosshairHoldPixels: 0 }); quick.liveStats = veyra.liveStats
+            const looking = row.hint
+            verify(looking !== waiting && looking !== off, "a pass that runs and has found no crosshair says so")
+            veyra.liveStats = ({ running: true, crosshairHoldState: 1, crosshairHoldPixels: 240 }); quick.liveStats = veyra.liveStats
+            const running = row.hint
+            verify(running !== looking && running !== waiting && running !== off, "a pass that holds a crosshair says so")
+            // A pass that could not be set up says that instead.
+            veyra.liveStats = ({ running: true, crosshairHoldState: 2 }); quick.liveStats = veyra.liveStats
+            verify(row.hint !== running && row.hint !== looking && row.hint !== waiting && row.hint !== off, "a pass that could not start says so")
+            // The switch on while the engine runs no pass (not asked there, or not with what plays) never reads as running.
+            for (const idle of [0, 3]) {
+                veyra.liveStats = ({ running: true, crosshairHoldState: idle, crosshairHoldPixels: 240 }); quick.liveStats = veyra.liveStats
+                compare(row.hint, waiting, "state " + idle)
+            }
+            veyra.liveStats = ({ running: true, crosshairHoldState: 1, crosshairHoldPixels: 240 }); quick.liveStats = veyra.liveStats
+            // Every method the graph runs itself takes it (the list engine/GraphDescription.h crosshairHoldMethod
+            // holds); with the one that cannot it says so, and the choice is kept.
+            for (const own of ["vfg", "amdfrc", "pushflow", "dlss", "fsr3", "fsr4"]) { veyra.fgBackendName = own; verify(row.methodOk, own); compare(row.hint, running, own) }
+            for (const method of ["anr"]) {
+                veyra.fgBackendName = method
+                verify(!row.methodOk, method)
+                verify(row.hint !== running && row.hint !== looking && row.hint !== waiting && row.hint !== off, method + ": it says that this method cannot use it")
+                verify(sw.checked, method + ": the choice itself is kept")
+            }
+            veyra.fgBackendName = "vfg"
+            // It is its own switch: neither Live HUD Lock nor the still rule is touched by it.
+            compare(veyra.hudLock, false); verify(veyra.preferences.pushHudStill !== true)
+            // Switched off again it is saved as off.
+            sw.toggled(false)
+            compare(veyra.preferences.pushCrosshairHold, false); verify(!row.on && !sw.checked)
+            compare(row.hint, off)
+            // Without frame generation there is nothing for it to do.
+            veyra.fgEnabled = false
+            verify(!sw.enabled)
+            veyra.fgBackendName = was
+        }
+
         // The size AI picture enhancement works at: 1080p (the standard), 1440p or the picture's full size,
         // written to every enhancement layer as Professional mode's own setting.
         function test_enhancement_size_is_a_choice() {
@@ -1163,6 +1450,102 @@ Item {
             veyra.preferences = ({ pushAudioTrimMs: 9000 }); compare(row.trim, 250)
         }
 
+        function test_lowest_latency_tears_with_frame_generation_off_and_follows_it() {
+            // An AMD card on a FreeSync screen, display sync Automatic, frame generation off.
+            veyra.nvidiaLowLatencyAvailable = false; veyra.fgLowQueue = false; veyra.vrrState = 2
+            veyra.displaySync = 2; veyra.variableRefresh = false; veyra.outputRateMode = 0
+            const sw = control("pushfps-lowest-latency")
+            sw.toggled(true)
+            compare(veyra.fgLowQueue, true)
+            compare(veyra.displaySync, 0, "frame generation off: tearing, no wait for a refresh")
+            verify(quick.lowestLatency && sw.checked)
+            verify(quick.lowestLatencyWanted)
+            // FreeSync supported but switched off (level 2): the hint says the picture can tear;
+            // switched on (level 3) it says nothing tears inside the VRR range.
+            verify(quick.lowestLatencyHint.indexOf("画面可能撕裂") >= 0, quick.lowestLatencyHint)
+            veyra.vrrState = 3
+            verify(quick.lowestLatencyHint.indexOf("可变刷新范围内不撕裂") >= 0, quick.lowestLatencyHint)
+            veyra.vrrState = 2
+            // Frame generation switched on while it is on: smooth frame pacing with VRR.
+            veyra.fgMultiplier = 2
+            compare(veyra.displaySync, 1); compare(veyra.variableRefresh, true); compare(veyra.outputRateMode, 1)
+            verify(quick.lowestLatency)
+            // And off again: tearing again.
+            veyra.fgEnabled = false
+            compare(veyra.displaySync, 0)
+            verify(quick.lowestLatency)
+            sw.toggled(false)
+            compare(veyra.displaySync, 2, "restored"); compare(veyra.variableRefresh, false); compare(veyra.outputRateMode, 0)
+            verify(!quick.lowestLatencyWanted)
+            // Off, frame generation no longer moves the sync.
+            veyra.fgMultiplier = 2
+            compare(veyra.displaySync, 2)
+            veyra.fgEnabled = false
+            // No variable refresh, frame generation switched on while it is on: the sync from before.
+            veyra.vrrState = 0
+            sw.toggled(true)
+            compare(veyra.displaySync, 0)
+            veyra.fgMultiplier = 2
+            compare(veyra.displaySync, 2, "no VRR with frame generation: sync from before, no tearing")
+            sw.toggled(false)
+            veyra.fgEnabled = false
+            veyra.vrrState = 0
+        }
+
+        function test_lowest_latency_says_a_window_adds_a_refresh() {
+            // Nothing playing: no word about the window.
+            veyra.nvidiaLowLatencyAvailable = false; veyra.fgLowQueue = false; veyra.vrrState = 2
+            veyra.displaySync = 2; veyra.variableRefresh = false; veyra.outputRateMode = 0
+            veyra.displayRefreshHz = 165
+            quick.windowedOverride = 1
+            verify(!quick.playsInWindow)
+            compare(quick.lowestLatencyHint, "一键减少等待：画质、补帧和 AI 增强都不变")
+            // Playing in a window, switch off: the short line, then what the window costs at 165 Hz (two refreshes, 12 ms).
+            veyra.running = true
+            verify(quick.playsInWindow)
+            verify(quick.lowestLatencyHint.indexOf("一键减少等待：画质、补帧和 AI 增强都不变。") === 0, quick.lowestLatencyHint)
+            verify(quick.lowestLatencyHint.indexOf("约 12 毫秒") >= 0, quick.lowestLatencyHint)
+            // Switch on (it would go full screen; here the window stays): the note follows the switch's own line.
+            const sw = control("pushfps-lowest-latency")
+            sw.toggled(true)
+            verify(quick.lowestLatency)
+            verify(quick.lowestLatencyHint.indexOf("画面可能撕裂") >= 0, quick.lowestLatencyHint)
+            verify(quick.lowestLatencyHint.indexOf("桌面合成") >= 0, quick.lowestLatencyHint)
+            // Full screen: nothing about the window.
+            quick.windowedOverride = 0
+            verify(!quick.playsInWindow)
+            compare(quick.lowestLatencyHint.indexOf("桌面合成"), -1)
+            // Read from the card's own window: the test window is not full screen, so it counts as a window.
+            quick.windowedOverride = -1
+            compare(quick.playsInWindow, quick.Window.window !== null && quick.Window.window.visibility !== Window.FullScreen)
+            // A screen whose rate is not known: the note without a number.
+            quick.windowedOverride = 1; veyra.displayRefreshHz = 0
+            verify(quick.lowestLatencyHint.indexOf("最多多等两次刷新；") >= 0, quick.lowestLatencyHint)
+            sw.toggled(false)
+            veyra.vrrState = 0
+        }
+
+        // The engine's latency profile (4.8): balanced unless chosen, and the one-tap switch leaves it alone.
+        function test_latency_profile_is_balanced_unless_chosen() {
+            veyra.latencyProfile = 0
+            const row = control("pushfps-latency-profile-row"), seg = control("pushfps-latency-profile")
+            compare(seg.current, "0")
+            const balanced = row.hint
+            seg.picked("1")
+            compare(veyra.latencyProfile, 1)
+            tryVerify(function() { return seg.current === "1" && row.hint !== balanced }, 3000)
+            const lowest = row.hint
+            seg.picked("2")
+            compare(veyra.latencyProfile, 2)
+            tryVerify(function() { return seg.current === "2" && row.hint !== balanced && row.hint !== lowest }, 3000)
+            // "Lowest latency" (one tap) is about the queue, full screen and sync: the profile stays what was chosen.
+            veyra.nvidiaLowLatencyAvailable = true; veyra.nvidiaLowLatency = 0
+            control("pushfps-lowest-latency").toggled(true)
+            compare(veyra.latencyProfile, 2)
+            control("pushfps-lowest-latency").toggled(false)
+            compare(veyra.latencyProfile, 2)
+            veyra.latencyProfile = 0
+        }
         function test_lowest_latency_one_tap_keeps_quality_and_restores() {
             // A G-SYNC/FreeSync screen on an NVIDIA card, display sync Automatic before.
             veyra.nvidiaLowLatencyAvailable = true; veyra.nvidiaLowLatency = 0; veyra.vrrState = 4
@@ -1170,7 +1553,10 @@ Item {
             veyra.fgMultiplier = 3; veyra.nrAnyEnabled = true; veyra.hudLock = true; veyra.pacingRepair = true
             const sw = control("pushfps-lowest-latency")
             verify(!sw.checked)
+            const nav = Qt.createQmlObject('import QtTest; SignalSpy { signalName: "navigate" }', quick)
+            nav.target = veyra
             sw.toggled(true)
+            compare(nav.count, 0, "nothing playing: full screen waits for the next connection")
             compare(veyra.nvidiaLowLatency, 1, "NVIDIA low latency: one-frame queue")
             compare(veyra.preferences.pushAutoFullscreen, true, "fullscreen on connect")
             compare(veyra.displaySync, 1); compare(veyra.variableRefresh, true); compare(veyra.outputRateMode, 1)
@@ -1191,6 +1577,14 @@ Item {
             verify(quick.lowestLatency)
             sw.toggled(false)
             compare(veyra.fgLowQueue, false)
+            // With a picture playing it goes full screen now, not only at the next connection.
+            veyra.running = true
+            sw.toggled(true)
+            compare(nav.count, 1); compare(nav.signalArguments[0][0], "fullscreen")
+            sw.toggled(false)
+            compare(nav.count, 1, "turning it off leaves the window as it is")
+            veyra.running = false
+            nav.destroy()
             veyra.vrrState = 0
         }
     }

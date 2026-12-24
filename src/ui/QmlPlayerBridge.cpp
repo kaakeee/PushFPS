@@ -95,6 +95,15 @@ QmlPlayerBridge::QmlPlayerBridge(engine::EngineController& engine, std::filesyst
     // The compute GPU decides which effects exist, so it is settled before
     // anything below samples the capabilities or restores the saved chain.
     impl_->loadPrefs();
+    if (impl_->prefsLoadNotice != 0) {
+        const int kind = impl_->prefsLoadNotice;
+        QTimer::singleShot(1500, this, [this, kind] {
+            emit notice(kind == 1 ? tr("设置文件被其他程序占用，本次使用默认设置，更改不会保存。请关闭同步或杀毒软件对该文件的锁定后重新打开 PushFPS")
+                      : kind == 2 ? tr("设置文件已损坏，本次使用默认设置，更改不会保存")
+                      : kind == 3 ? tr("设置文件已损坏，已恢复上一次完好的设置。损坏的文件保留在数据文件夹里")
+                                  : tr("设置文件已损坏，已改用默认设置。损坏的文件保留在数据文件夹里"), true);
+        });
+    }
     impl_->engine.setCaptureAudioMonitoring(impl_->prefBool("captureAudioMonitor",true));
     // Keep main's established key; also read the PR's key for users of its build.
     // Missing/invalid settings stay at unity, never an automatic boost.
@@ -179,6 +188,7 @@ QmlPlayerBridge::QmlPlayerBridge(engine::EngineController& engine, std::filesyst
 #ifdef VEYRA_ENABLE_XBOX
     setupXbox();
 #endif
+    setupKbm();
     // Before anything opens: the renderer reads the output choice at start().
     applyPreference(QStringLiteral("language"));
     applyPreference(QStringLiteral("audioDevice"));
@@ -200,7 +210,16 @@ QmlPlayerBridge::QmlPlayerBridge(engine::EngineController& engine, std::filesyst
             emit notice(tr("「保持 HUD 清晰」已关闭：镜头移动时它可能让物体边缘破碎。需要时可在快速设置里重新开启"), false);
         });
     }
+    // VEYRA_PUSHFLOW2_OFF (`PushFPS.exe --safe-mode`) keeps the experiments and the switches below off for
+    // this run and changes nothing that is saved. Read before the first of them is applied: until 4.8 it was
+    // read after the three holds, so a safe-mode run still started with them as saved.
+    pushflow2::setEmergencyOff(GetEnvironmentVariableW(L"VEYRA_PUSHFLOW2_OFF", nullptr, 0) > 0);
     applyPreference(QStringLiteral("pushHudStill"));
+    applyPreference(QStringLiteral("pushCrosshairHold"));
+    // The VFG performance edition: known before the session below is restored, so the restore asks for it.
+    impl_->facade.setVfgPerfWanted(impl_->prefBool("pushVfgPerf", false) && !pushflow2::emergencyOff());
+    impl_->facade.setHitchFillWanted(impl_->prefBool("pushHitchFill", false) && !pushflow2::emergencyOff());
+    applyPreference(QStringLiteral("pushSubtitleHold"));
     // 3.2.3, once: until then a card scene muted the game by writing the mixer's own mute, and closing
     // PushFPS on a card left it on. Every later recording, comparison clip, replay and stream was then
     // silent while the game still played normally (field report, 19 November 2026). The card's mute is
@@ -226,14 +245,13 @@ QmlPlayerBridge::QmlPlayerBridge(engine::EngineController& engine, std::filesyst
     applyPreference(QStringLiteral("pushAmbientFill"));
     applyPreference(QStringLiteral("pushSharpScaling"));
     applyPreference(QStringLiteral("pushCompareSwap"));
+    applyPreference(QStringLiteral("pushMeasureClock"));
     applyPreference(QStringLiteral("pushControl"));   // local control: listens only when it was switched on
     applyPreference(QStringLiteral("pushShapeShadows"));   // all six fine-tune values (Preferences.cpp)
     pushValidateHalfApproval();   // PushFlow half precision holds for one card, driver and version (PushFps.cpp)
     applyPreference(QStringLiteral("pushFlowHalf"));
     applyPreference(QStringLiteral("pushFlowMotion"));   // PushFlow's motion size, the tier's own unless chosen
-    // PushFlow 2's experiments (pushflow/PushFlow2.h): off unless switched on; VEYRA_PUSHFLOW2_OFF
-    // (`PushFPS.exe --safe-mode`) keeps them all off for this run and changes nothing that is saved.
-    pushflow2::setEmergencyOff(GetEnvironmentVariableW(L"VEYRA_PUSHFLOW2_OFF", nullptr, 0) > 0);
+    // PushFlow 2's experiments (pushflow/PushFlow2.h): off unless switched on (safe mode is read further up).
     applyPreference(QStringLiteral("pushFlow2"));
     applyPreference(QStringLiteral("magewellLowLatency"));
     const bool presetsLoaded = impl_->facade.importLegacyStores();
@@ -381,7 +399,7 @@ QmlPlayerBridge::QmlPlayerBridge(engine::EngineController& engine, std::filesyst
         }
         if (!defaultFlowApplied && p.contains(QStringLiteral("contentRate"))) {
             const int rate = p.value(QStringLiteral("contentRate")).toInt();
-            if(rate>=0&&rate<=int(engine::ContentRate::Capture60To30)){
+            if(rate>=0&&rate<=int(engine::ContentRate::Capture60To30Original)){
                 const auto mode=engine::currentContentRate(static_cast<engine::ContentRate>(rate));
                 if(s.content!=mode){s.content=mode;changed=true;}
                 if(rate!=int(mode)){
@@ -430,6 +448,7 @@ QmlPlayerBridge::QmlPlayerBridge(engine::EngineController& engine, std::filesyst
             pr.display = static_cast<engine::DisplaySync>(std::clamp(saved.value(QStringLiteral("display")).toInt(), 0, 2));
             pr.outputRate = static_cast<engine::OutputRateMode>(std::clamp(saved.value(QStringLiteral("outputRate")).toInt(), 0, 2));
             pr.customFps = std::clamp(saved.value(QStringLiteral("customFps"), 60.0).toDouble(), 1.0, 1000.0);
+            pr.latencyProfile = engine::savedLatencyProfile(saved.value(QStringLiteral("latencyProfile"), 0).toInt());   // balanced unless chosen
             pr.variableRefresh = saved.value(QStringLiteral("vrr")).toBool();
         }
         // PushFPS 2.9.7: smooth frame pacing becomes the default, once. With frame generation the
@@ -634,6 +653,8 @@ QmlPlayerBridge::QmlPlayerBridge(engine::EngineController& engine, std::filesyst
         tickPs5();
         tickMoonlight();
         tickXbox();
+        tickKbm();
+        tickDiscord();
         // Geometry uses the source DAR and the same transform as mouse/compare.
         if (impl_->snapshot.running && impl_->videoWindow) {
             const bool fresh = impl_->aspectSession != impl_->snapshot.sessionId;

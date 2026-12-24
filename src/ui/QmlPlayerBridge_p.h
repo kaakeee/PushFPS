@@ -41,6 +41,7 @@
 #include <QPointer>
 
 #include <QDateTime>
+#include <QThread>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -97,15 +98,27 @@ class QProcess;
 #include "veyra/remoteplay/ControllerInput.h"
 #include "veyra/remoteplay/Discovery.h"
 #include "veyra/remoteplay/ProfileStore.h"
+#include "veyra/remoteplay/PushPairingInput.h"
+#include "veyra/remoteplay/PushPadRemap.h"
+#include "veyra/remoteplay/PushPsnSignIn.h"
+#include <QLocale>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include "veyra/source/RemotePlaySource.h"
 #endif
 #ifdef VEYRA_ENABLE_XBOX
 #include "veyra/ui/XboxModel.h"
 #endif
+#include "veyra/ui/PushNativeMode.h"
 #ifdef VEYRA_ENABLE_MOONLIGHT
 #include "veyra/ui/MoonlightInputCapture.h"
 #include "veyra/ui/MoonlightModel.h"
 #endif
+// PushFPS: the keyboard and mouse as a controller (bridge/PushKbm.cpp); built in every configuration.
+#include "veyra/ui/PushKbmCapture.h"
+// PushFPS: the Discord status (bridge/PushDiscord.cpp).
+#include "veyra/ui/PushDiscordClient.h"
 #include <future>
 #include <functional>
 #include <map>
@@ -527,11 +540,16 @@ struct QmlPlayerBridge::Impl {
     std::wstring ps5Profile;                 // file name inside profileDirectory()
     QVariantList ps5ProfileList;
     bool ps5Watching = false;
+    bool ps5MicMuted = false, ps5MicNoticed = false, ps5MicLiveSeen = false;   // PushFPS voice chat
     struct Ps5Outcome { std::wstring message; std::vector<std::pair<std::string, std::string>> hosts; std::wstring savedPath; bool refreshProfiles = false; };
     std::mutex ps5Mutex;
     Ps5Outcome ps5Outcome;
     std::atomic<bool> ps5Done{false};
     bool ps5Busy = false;
+    // PushFPS: Sony sign-in for the Account ID. waiting = Sony's page was opened and an address is expected;
+    // asking = the code is being traded at Sony. Nothing of the exchange is kept.
+    bool ps5SignInWaiting = false;
+    bool ps5SignInAsking = false;
     QTimer* controllerTimer = nullptr;
     // PushFPS Remote Play latency test (PushLatencyTest.cpp): while it runs, its own presses replace
     // the pad (the controller timer sends latencyPress instead of the pad's state).
@@ -547,10 +565,24 @@ struct QmlPlayerBridge::Impl {
     // PS5 手柄控制 (capture card dialog).
     QTimer* ps5ControlTimer = nullptr;
     QVariantMap ps5ControlState;
+    QVariantMap kbmState;                    // PushFPS: what pushKbm() answers (bridge/PushKbm.cpp)
+    QString kbmReleaseName;                  // the release key's name, read when the settings change
     std::wstring ps5ControlProfile;          // pairing (or test host) the session was started with
     QString ps5ControlNoticed;               // state the last notice was shown for
     int ps5ControlTicks = 0;
     bool ps5ControlNoPair = false;           // switched on without a pairing; cleared once pairings exist
+    // PushFPS: the Discord status (bridge/PushDiscord.cpp). The connection exists while the switch is on;
+    // discordState is what pushDiscord() answers. The picture's start time is kept per source, and the game
+    // profile's name is read again only when pushProfiles or pushConsole changes.
+    std::unique_ptr<ui::PushDiscordClient> discord;
+    QVariantMap discordState;
+    std::chrono::steady_clock::time_point discordTickAt{};
+    uint64_t discordSession = 0;
+    int64_t discordStart = 0;
+    QString discordProfilesRead, discordConsoleRead;
+    std::string discordGame;
+    // (Outside the Remote Play block: the Discord status works with any source, and a build without
+    // Remote Play did not compile while these stood inside it.)
 #ifdef VEYRA_ENABLE_REMOTEPLAY
     remoteplay::ControllerInput controller;
     // One SDL pad reader shared by PS5 stream, PS5 手柄控制, PC and Xbox streaming.
@@ -558,6 +590,28 @@ struct QmlPlayerBridge::Impl {
     // source that just ended never cuts off the pad the next source started using.
     enum PadUser : unsigned { PadPs5 = 1, PadPs5Control = 2, PadMoonlight = 4, PadXbox = 8 };
     unsigned padUsers = 0;
+    remoteplay::PadMissing padMissing;       // PushFPS: says once that a stream plays without a controller
+    // PushFPS: the keyboard and mouse as a controller (bridge/PushKbm.cpp). kbmPad is the controller's last
+    // state, sent again with the keys when they change between two polls; kbmTarget is the session served.
+    std::unique_ptr<ui::PushKbmCapture> kbm;
+    remoteplay::ControllerState kbmPad;
+    // PushFPS 4.6: the controller's buttons put on other buttons (remoteplay/PushPadRemap.h, pref pushPadRemap), applied
+    // to every poll before the keyboard and mouse are mixed in. Off unless switched on.
+    remoteplay::padremap::Map padRemap;
+    enum class KbmTarget { None, Ps5, Ps5Control, Xbox } kbmTarget = KbmTarget::None;
+    std::chrono::steady_clock::time_point kbmMovedSent{};   // the last send of mouse movement alone
+    // Switched on and no session takes them: why (remoteplay::kbm::kWaitingIds), shown and said when the
+    // release key or a click on the picture asks for them; the session the "ready" notice was given for.
+    remoteplay::kbm::Waiting kbmWaiting = remoteplay::kbm::Waiting::NoSource;
+    KbmTarget kbmReadyNoticed = KbmTarget::None;
+    std::chrono::steady_clock::time_point kbmWaitNoticeAt{};
+    // A controller poll with the keyboard and mouse added when they serve this session.
+    remoteplay::ControllerState kbmMix(const remoteplay::ControllerState& polled, KbmTarget from) {
+        const remoteplay::ControllerState pad = remoteplay::padremap::apply(padRemap, polled);
+        kbmPad = pad;
+        if (!kbm || kbmTarget != from) return pad;
+        return kbm->apply(pad, from == KbmTarget::Xbox ? remoteplay::kbm::Console::Xbox : remoteplay::kbm::Console::Ps5);
+    }
     bool acquirePad(unsigned user) {
         const bool ok = controller.start(); // no-op once initialized
         padUsers |= user;
@@ -603,6 +657,7 @@ struct QmlPlayerBridge::Impl {
     // presenting monitor, or of the main window's monitor while idle.
     QString fgDisplayHint;
     int vrrState=0;
+    bool vrrAmd=false; // vrrState was answered by the AMD driver (FreeSync)
     // The shown monitor's Windows HDR (-1 unknown) and refresh rate.
     int displayHdr=-1;double displayRefreshHz=0;
     // 刷新显示器状态: the display generation it asked for, until the shown monitor
@@ -711,22 +766,70 @@ struct QmlPlayerBridge::Impl {
     // The file exists but was not read (locked by antivirus/OneDrive, or damaged):
     // saving the in-memory defaults would replace every saved setting with them.
     bool prefsUnreadable = false;
+    // 4.5.1: what the user is told at start when the file could not be used (QmlPlayerBridge.cpp words it once
+    // the interface language is known): 0 nothing, 1 held by another program, 2 damaged and not moved,
+    // 3 damaged, last good copy restored, 4 damaged, defaults.
+    int prefsLoadNotice = 0;
+    // The last copy that was read whole: written once a session after a good read, used when the file
+    // itself is damaged (a cut-off write, a sync program's conflict copy, a disk that filled up).
+    std::filesystem::path prefsBackupFile() const { return dataDir / L"pushfps-preferences-last-good.json"; }
+    static bool readPrefsObject(const QString& path, QVariantMap& out) {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly)) return false;
+        QJsonParseError error{};
+        const auto doc = QJsonDocument::fromJson(file.readAll(), &error);
+        if (error.error != QJsonParseError::NoError || !doc.isObject()) return false;
+        out = doc.object().toVariantMap();
+        return true;
+    }
     void loadPrefs() {
-        QFile file(QString::fromStdWString(prefsFile().wstring()));
+        const QString path = QString::fromStdWString(prefsFile().wstring());
+        QFile file(path);
         if (!file.exists()) return;
-        if (!file.open(QIODevice::ReadOnly)) {
+        // A file another program holds for a moment (an antivirus scan, a sync program) is tried again
+        // for about half a second before it counts as unreadable.
+        bool opened = false;
+        for (int attempt = 0; attempt < 6 && !(opened = file.open(QIODevice::ReadOnly)); ++attempt) QThread::msleep(100);
+        if (!opened) {
             prefsUnreadable = true;
+            prefsLoadNotice = 1;
             veyra::log::warn("ui-prefs", "qml preferences unreadable; defaults used, file kept, saving disabled this session");
             return;
         }
         QJsonParseError error{};
         const auto doc = QJsonDocument::fromJson(file.readAll(), &error);
-        if (error.error != QJsonParseError::NoError || !doc.isObject()) {
-            prefsUnreadable = true;
-            veyra::log::warn("ui-prefs", "qml preferences damaged; defaults used, file kept, saving disabled this session");
+        file.close();
+        if (error.error == QJsonParseError::NoError && doc.isObject()) {
+            prefs = doc.object().toVariantMap();
+            // Keep this good copy for a later damaged file (once a session; a failure costs nothing).
+            const QString backup = QString::fromStdWString(prefsBackupFile().wstring());
+            QFile::remove(backup + QStringLiteral(".tmp"));
+            if (QFile::copy(path, backup + QStringLiteral(".tmp"))) { QFile::remove(backup); QFile::rename(backup + QStringLiteral(".tmp"), backup); }
             return;
         }
-        prefs = doc.object().toVariantMap();
+        // Damaged. Until 4.5.1 the defaults were used and saving was switched off for the session, every
+        // session, so nothing changed was ever kept again ("my profiles and settings don't save"). The
+        // damaged file is moved aside (never deleted) and the last good copy taken, or the defaults.
+        const QString aside = path + QStringLiteral(".damaged-") + QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"));
+        if (!QFile::rename(path, aside)) {
+            prefsUnreadable = true;
+            prefsLoadNotice = 2;
+            veyra::log::warn("ui-prefs", "qml preferences damaged and could not be moved aside; defaults used, saving disabled this session");
+            return;
+        }
+        QVariantMap restored;
+        if (readPrefsObject(QString::fromStdWString(prefsBackupFile().wstring()), restored)) {
+            prefs = restored;
+            prefsLoadNotice = 3;
+            veyra::log::warn("ui-prefs", "qml preferences damaged; moved aside, the last good copy restored");
+        } else {
+            prefsLoadNotice = 4;
+            veyra::log::warn("ui-prefs", "qml preferences damaged; moved aside, no good copy, defaults used");
+        }
+        if (!savePrefs()) {
+            prefsUnreadable = true;
+            veyra::log::warn("ui-prefs", "qml preferences could not be written after the damaged file was moved aside; saving disabled this session");
+        }
     }
     bool savePrefs() {
         if (prefsUnreadable) return false;
@@ -1053,8 +1156,10 @@ struct QmlPlayerBridge::Impl {
     std::unique_ptr<ui::MoonlightInputCapture> moonlightCapture;
     std::unique_ptr<ui::MoonlightModel> moonlight;
 #endif
+    std::unique_ptr<ui::PushNativeMode> nativeMode;   // PushFPS 4.7: Native mode (bridge/PushNative.cpp)
 #ifdef VEYRA_ENABLE_XBOX
     QTimer* xboxTimer = nullptr;
+    uint64_t xboxPadSession = 0;   // PushFPS 4.5.9: the session the controller timer was started for
     bool xboxWasActive = false;
     int xboxStatsTicks = 0;
     std::unique_ptr<ui::XboxModel> xbox;   // last: joins its worker first

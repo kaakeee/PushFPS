@@ -59,6 +59,11 @@ DialogLayer {
             presentsOwnFrames: veyra.presentationOwned === true,
             multiplier: now >= 1 ? now : Number(veyra.fgMultiplier || 1),
             method: String(veyra.fgBackendName || ""),
+            // 4.4.5: the motion estimate FSR is given (PushDiagnose.js "fsr-lighter"). A setting nobody reported is never "can be lighter".
+            motionFlow: Number(veyra.fgMotionSource) === 1,
+            flowQuality: veyra.flowQuality !== undefined ? Number(veyra.flowQuality) : -1,
+            flowHalfPossible: Number(veyra.opticalFlowChoice) === 1 && veyra.amdFlowHalf !== undefined,
+            flowHalf: veyra.amdFlowHalf === true,
             vfgQuality: Number(veyra.vfgQuality),
             pushFlowTier: Number(veyra.vfgQuality),
             pushFlowMotion: Number(veyra.preferences.pushFlowMotion || 0),
@@ -86,7 +91,14 @@ DialogLayer {
             sharperFps: kind === "capture" && sharper.length > 0 ? Number(sharper[0].fps || 0) : 0,
             sharperPixel: sharper.length > 0 ? String(sharper[0].pixel || "") : "",
             audioChoice: veyra.captureAudioChoice === undefined ? 0 : Number(veyra.captureAudioChoice),
-            audioSuggestion: veyra.captureAudioSuggestion === undefined ? -1 : Number(veyra.captureAudioSuggestion)
+            audioSuggestion: veyra.captureAudioSuggestion === undefined ? -1 : Number(veyra.captureAudioSuggestion),
+            // 4.5.1: latency. A path or a queue nobody reported is never a finding.
+            displayPath: last.displayPath,
+            fullscreen: last.fullscreen === true,
+            nvidiaLatency: veyra.nvidiaLowLatencyAvailable === true,
+            lowLatencyKnown: veyra.nvidiaLowLatencyAvailable === true ? veyra.nvidiaLowLatency !== undefined : veyra.fgLowQueue !== undefined,
+            lowLatencyOn: veyra.nvidiaLowLatencyAvailable === true ? Number(veyra.nvidiaLowLatency || 0) > 0 : veyra.fgLowQueue === true,
+            pacingRepair: veyra.pacingRepair === true
         }
     }
     function idleText() {
@@ -133,6 +145,7 @@ DialogLayer {
         case "still-on": return qsTr("「保持 HUD 清晰」开着")
         case "enhance-small": return qsTr("AI 画质增强按 1080p 计算，画面是 %1p").arg(f.height)
         case "upscale-off": return qsTr("画面是 %1p，屏幕是 %2p").arg(f.height).arg(f.screen)
+        case "fsr-lighter": return qsTr("FSR 的运动估算可以更省")
         case "vfg-quality": return qsTr("NVIDIA VFG 用的是「%1」质量").arg(diag.tierName(f.tier))
         case "pushflow-room": return qsTr("PushFlow 还有余量：只用了每帧时间的 %1%").arg(f.percent)
         case "fg-off": return qsTr("补帧没有开")
@@ -140,6 +153,10 @@ DialogLayer {
         case "target-uneven": return qsTr("目标 %1 FPS 除不尽屏幕的 %2 Hz").arg(f.target).arg(f.hz)
         case "capture-compressed": return qsTr("采集卡送来的是压缩画面")
         case "no-sound": return qsTr("没有选声音输入")
+        case "latency-composed": return qsTr("画面先经过桌面合成，再显示到屏幕上")
+        case "latency-queue": return qsTr("低延迟没有开")
+        case "latency-pacing-repair": return qsTr("帧节奏修复开着")
+        case "latency-vsync": return qsTr("每帧都在等 %1 Hz 屏幕的下一次刷新").arg(f.hz)
         }
         return f.id
     }
@@ -150,6 +167,7 @@ DialogLayer {
         case "still-on": return qsTr("镜头移动时，它会把上一帧的像素盖在生成的画面上：物体边缘会破碎，画面会发糊。要保护 HUD，请用游戏预设或 HUD 保护")
         case "enhance-small": return qsTr("增强的结果被放大后贴回画面，所以会发糊、有颗粒。按画面的完整大小计算更清晰，也更吃显卡；帧率掉了就换回来")
         case "upscale-off": return qsTr("全屏时画面只是被拉大到屏幕大小，所以看起来发软。开启放大后由显卡把画面放大到屏幕分辨率，更清晰，也更吃显卡；帧率掉了就关掉")
+        case "fsr-lighter": return qsTr("FSR 补帧前，PushFPS 先从画面里估算运动。改用更省的估算后每帧少占显卡，中低端显卡更容易跟上；物体边缘会粗一些，看起来变差就撤销")
         case "vfg-quality": return qsTr("「高」在物体边缘、头部和细小物体上更稳，每帧也更吃显卡。帧率掉了就换回来")
         case "pushflow-room": return qsTr("可以试试「%1」档：运动在更大的画面上估算，物体边缘更干净。显卡跟不上时 PushFPS 会自己降回来").arg(diag.flowTierName(f.tier + 1))
         case "fg-off": return qsTr("现在看到的是主机原本的帧率。在快速设置里选一个目标帧率就会开启")
@@ -157,6 +175,10 @@ DialogLayer {
         case "target-uneven": return qsTr("每帧在屏幕上停留的时间不一样长，看起来有顿挫。选一个能整除刷新率的目标，或开启可变刷新率（G-SYNC / FreeSync）")
         case "capture-compressed": return qsTr("在 %1 FPS 下它有不压缩的格式（%2），更清晰；代价是采集帧率变成 %1。60 FPS 的游戏会少一半画面，30 FPS 的游戏没有损失").arg(f.fps).arg(f.pixel)
         case "no-sound": return qsTr("这张采集卡自己的声音输入已经找到，现在连接却没有声音。在采集设置里可以一键选用")
+        case "latency-composed": return qsTr("在窗口里，Windows 先把画面合成到桌面上，通常要多等一次屏幕刷新。全屏时画面可以直接送到屏幕，延迟更低")
+        case "latency-queue": return qsTr("开启后等着显示的画面更少，从采集到屏幕更快。几乎没有代价")
+        case "latency-pacing-repair": return qsTr("它把画面重新对齐到稳定的节奏，最多晚一次采集刷新。帧率稳定的游戏关掉它，延迟更低")
+        case "latency-vsync": return qsTr("平滑帧节奏让每帧等到屏幕刷新才显示，这块屏幕最多多等约 %1 毫秒，而且它没有可变刷新率。关掉后延迟更低，但生成的画面偶尔会被跳过，看起来有顿挫").arg(f.ms)
         }
         return ""
     }
@@ -166,10 +188,15 @@ DialogLayer {
         case "still-on": return [{ label: qsTr("关闭"), arg: 0 }]
         case "enhance-small": return (f.offer || []).map(id => ({ label: id === 1 ? qsTr("完整大小") : "1440p", arg: id }))
         case "upscale-off": return [{ label: qsTr("开启放大"), arg: 1 }]
+        case "fsr-lighter": return [{ label: qsTr("改用更省的运动估算"), arg: 0 }]
         case "vfg-quality": return [{ label: qsTr("改用「高」"), arg: 2 }]
         case "pushflow-room": return [{ label: qsTr("试试「%1」").arg(diag.flowTierName(f.tier + 1)), arg: f.tier + 1 }]
         case "capture-compressed":
         case "no-sound": return [{ label: qsTr("打开采集设置"), arg: 0 }]
+        case "latency-composed": return [{ label: qsTr("全屏"), arg: 0 }]
+        case "latency-queue": return [{ label: qsTr("开启低延迟"), arg: 0 }]
+        case "latency-pacing-repair": return [{ label: qsTr("关闭帧节奏修复"), arg: 0 }]
+        case "latency-vsync": return [{ label: qsTr("关闭平滑帧节奏"), arg: 0 }]
         }
         return []
     }
@@ -220,6 +247,13 @@ DialogLayer {
         case "enhance-small":
             if (diag.setEnhanceSize(arg)) diag.remember(f.id, 0)
             break
+        case "fsr-lighter": {
+            const before = { quality: Number(veyra.flowQuality), half: veyra.amdFlowHalf === true }
+            if (f.quality >= 1) veyra.flowQuality = 0
+            if (f.half === true) veyra.amdFlowHalf = true
+            diag.remember(f.id, before)
+            break
+        }
         case "vfg-quality":
         case "pushflow-room": {
             const before = Number(veyra.vfgQuality)
@@ -231,6 +265,31 @@ DialogLayer {
         case "no-sound":
             veyra.navigate("capture")
             break
+        case "latency-composed":
+            veyra.navigate("fullscreen")   // Main.qml: full screen, as the shortcut does
+            break
+        case "latency-queue": {
+            const before = { nvidia: Number(veyra.nvidiaLowLatency || 0), queue: veyra.fgLowQueue === true }
+            if (f.nvidia === true) veyra.nvidiaLowLatency = 1
+            else veyra.fgLowQueue = true
+            diag.remember(f.id, before)
+            break
+        }
+        case "latency-pacing-repair":
+            veyra.pacingRepair = false
+            diag.remember(f.id, true)
+            break
+        case "latency-vsync": {
+            // Quick setup's smooth frame pacing switched off (PushQuickSetup.qml setSmoothPacing).
+            const before = { sync: Number(veyra.displaySync), vrr: veyra.variableRefresh === true, rate: Number(veyra.outputRateMode),
+                             pref: veyra.preferences.pushSmoothPacing }
+            veyra.displaySync = 2
+            veyra.variableRefresh = false
+            if (veyra.outputRateMode === 1) veyra.outputRateMode = 0
+            veyra.setPreference("pushSmoothPacing", false)
+            diag.remember(f.id, before)
+            break
+        }
         }
     }
     function undo(f) {
@@ -244,6 +303,21 @@ DialogLayer {
             if (before.target >= 1 && Number(veyra.srTargetIndex) !== before.target) veyra.srTargetIndex = before.target
         }
         else if (f.id === "vfg-quality" || f.id === "pushflow-room") veyra.vfgQuality = Number(before)
+        else if (f.id === "latency-queue") {
+            if (veyra.nvidiaLowLatencyAvailable === true) veyra.nvidiaLowLatency = before.nvidia
+            else veyra.fgLowQueue = before.queue
+        }
+        else if (f.id === "latency-pacing-repair") veyra.pacingRepair = before === true
+        else if (f.id === "latency-vsync") {
+            veyra.displaySync = before.sync
+            veyra.variableRefresh = before.vrr
+            if (Number(veyra.outputRateMode) !== before.rate) veyra.outputRateMode = before.rate
+            veyra.setPreference("pushSmoothPacing", before.pref === true)
+        }
+        else if (f.id === "fsr-lighter") {
+            if (Number(veyra.flowQuality) !== before.quality) veyra.flowQuality = before.quality
+            if ((veyra.amdFlowHalf === true) !== before.half) veyra.amdFlowHalf = before.half
+        }
         diag.forget(f.id)
     }
 

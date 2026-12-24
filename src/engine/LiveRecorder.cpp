@@ -934,6 +934,7 @@ struct LiveRecorder::Segment final : sink::RecordingAudioSink, MicrophoneSink, P
     void encodeMediaFoundation(){
         const bool com=SUCCEEDED(CoInitializeEx(nullptr,COINIT_MULTITHREADED));
         {
+            bool headersPublished=false;   // before the encoder: its destructor may still write a frame
             auto encoder=sink::createMediaFoundationLiveEncoder();
             sink::EncoderConfig config;config.hevc=hevc;config.fpsNum=fps;config.fpsDen=1;config.bitrateMbps=bitrateMbps;config.bitrateKbps=bitrateKbps;
             config.rateControl=sink::ExportRateControl(std::min(rateControl,2u));config.adapterVendorId=vendor;config.drainTimeoutMs=kGpuWaitMs;
@@ -944,11 +945,31 @@ struct LiveRecorder::Segment final : sink::RecordingAudioSink, MicrophoneSink, P
             config.qualityVsSpeed=speed[std::clamp(preset,1u,7u)-1];
             config.constantQuality=uint32_t(std::clamp(119-int(quality)*2,1,100));
             config.keyframeSeconds=keyframeSeconds;
-            auto writer=[this](const uint8_t* bytes,size_t size,int64_t ptsUs,bool key){pushVideo(std::vector<uint8_t>(bytes,bytes+size),ptsUs,key);return true;};
+            // PushFPS 4.6.1: an encoder that publishes no sequence header at open (Intel Quick Sync) has its
+            // parameter sets taken from the first keyframe (MfVideoEncoder::writeSample); the file is opened
+            // with them just before that frame. Until then the recording waited for headers that never came.
+            auto* live=encoder.get();
+            auto writer=[this,live,&headersPublished](const uint8_t* bytes,size_t size,int64_t ptsUs,bool key){
+                if(!headersPublished){
+                    auto h=live?live->liveHeaders():std::vector<uint8_t>{};
+                    if(h.empty()){fail(L"编码器未输出视频参数集（SPS/PPS）");return false;}
+                    publishHeaders(std::move(h),live->liveDescription());
+                    headersPublished=true;
+                    veyra::log::info("live-recorder",std::format("parameter sets from the first keyframe path={}",name()));
+                }
+                pushVideo(std::vector<uint8_t>(bytes,bytes+size),ptsUs,key);return true;
+            };
             if(!encoder->openLive(width,height,config,writer)){fail(L"系统硬件编码器无法开始录制："+encoder->liveError());}
             else{
-                publishHeaders(encoder->liveHeaders(),encoder->liveDescription());
-                veyra::log::info("live-recorder",std::format("encoder ready {} path={}",utf8(encoder->liveDescription()),name()));
+                if(auto h=encoder->liveHeaders();!h.empty()){
+                    publishHeaders(std::move(h),encoder->liveDescription());
+                    headersPublished=true;
+                    veyra::log::info("live-recorder",std::format("encoder ready {} path={}",utf8(encoder->liveDescription()),name()));
+                }else{
+                    {std::lock_guard lock(textMutex);encoderName=encoder->liveDescription();}
+                    encoderReady=true;
+                    veyra::log::info("live-recorder",std::format("encoder ready {} (parameter sets come with the first keyframe) path={}",utf8(encoder->liveDescription()),name()));
+                }
                 HANDLE event=CreateEventW(nullptr,FALSE,FALSE,nullptr);
                 for(;;){
                     unsigned index=0;
@@ -1028,9 +1049,9 @@ struct LiveRecorder::Segment final : sink::RecordingAudioSink, MicrophoneSink, P
             if(!track.open())return false;
             ++trackCount;return true;
         };
-        if(sound&&microphone&&!microphoneTrack)return add(&soundLane,&micLane,"Veyra sound + microphone");
-        if(sound&&!add(&soundLane,nullptr,"Veyra sound"))return false;
-        if(microphone&&!add(&micLane,nullptr,"Veyra microphone"))return false;
+        if(sound&&microphone&&!microphoneTrack)return add(&soundLane,&micLane,"PushFPS sound + microphone");
+        if(sound&&!add(&soundLane,nullptr,"PushFPS sound"))return false;
+        if(microphone&&!add(&micLane,nullptr,"PushFPS microphone"))return false;
         if(aux&&trackCount==0){auxMix=nullptr;if(!add(&auxLane,nullptr,"PushFPS desktop audio"))return false;}
         return true;
     }
@@ -1469,6 +1490,12 @@ void LiveRecorder::stop(const std::wstring& note){
 }
 
 bool LiveRecorder::active() const{std::lock_guard lock(s_->m);return s_->armed;}
+// The engine hands every recorder its capture overlay stack (Veyra 2.2.5 draws subtitles and its game
+// HUD into recordings from it). PushFPS publishes nothing there, so a recording is the picture as before.
+void LiveRecorder::setOverlays(OverlayStack*){}
+// While a recording, replay buffer or stream is armed, every presented frame is recorded inside
+// present(), so the presentation worker must not prepare the next frame ahead (as in Veyra 2.2.5).
+bool LiveRecorder::blocksPrepareAhead() const{return active();}
 bool LiveRecorder::wantsRawFrames() const{std::lock_guard lock(s_->m);return s_->armed&&s_->settings.compare&&!s_->replayMode&&!s_->streamMode;}
 
 RecordingStatus LiveRecorder::status() const{
@@ -1664,7 +1691,11 @@ bool LiveRecorder::record(ID3D12GraphicsCommandList* list,const Frame& frame){
         segment->nvenc=segment->vendor==0x10DE&&GetEnvironmentVariableW(L"VEYRA_TEST_FORCE_MF_ENCODER",nullptr,0)==0;
         if(frame.hdrMode&&s.streamMode)return fail(L"直播需要 SDR 画面：请关闭 HDR 输出后再开播");
         if(frame.hdrMode&&!segment->nvenc)return fail(L"HDR 画面录制需要 NVIDIA 显卡（HEVC 10bit）；请关闭 HDR 输出后再录制");
-        if(frame.width<16||frame.height<16||(frame.width&1)||(frame.height&1))
+        // PushFPS: an odd size (a window or a crop of odd width) is recorded through the canvas pass, which
+        // gives the output an even size (pushOutputSize); only a comparison clip, which keeps the picture's own
+        // planes, still needs even sides. Before, any odd size refused to record.
+        const bool oddFrame=(frame.width&1)||(frame.height&1);
+        if(frame.width<16||frame.height<16||(oddFrame&&s.settings.compare&&!s.replayMode))
             return fail(std::format(L"当前画面尺寸 {}×{} 无法录制",frame.width,frame.height));
         segment->width=frame.width;segment->height=frame.height;segment->hdrMode=frame.hdrMode;
         segment->frameWidth=frame.width;segment->frameHeight=frame.height;

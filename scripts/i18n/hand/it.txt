@@ -1545,3 +1545,67 @@ zh:在画面上按住左键拖动分割线：左边增强、右边原画。|Tien
 zh:全屏时画面只是被拉大到屏幕大小，所以看起来发软。开启放大后由显卡把画面放大到屏幕分辨率，更清晰，也更吃显卡；帧率掉了就关掉|A schermo intero l'immagine viene solo allargata alla dimensione dello schermo, per questo appare morbida. Con l'upscaling attivo la scheda grafica la ingrandisce alla risoluzione dello schermo: più nitida, ma più lavoro per la scheda. Disattivalo se la frequenza dei fotogrammi cala
 zh:采集的画面比屏幕小时，全屏只是把它拉大，看起来发软。开启后由显卡把画面放大到屏幕分辨率，边缘和文字更清晰，也更吃显卡。放大方式可以在专业模式的「画质」里更换|Quando l'immagine acquisita è più piccola dello schermo, a schermo intero viene solo allargata e appare morbida. Con questa opzione la scheda grafica la porta alla risoluzione dello schermo: bordi e testo più nitidi, ma più lavoro per la scheda. Il metodo si cambia in modalità professionale, in Qualità
 zh:把画面分成两半：一边是没有 AI 画面增强的原画，另一边是增强后的画面，方便边调边看。在专业模式的画面上或全屏时，按住鼠标左键可以拖动分割线；两侧可以交换|Divide l'immagine in due: un lato è l'originale senza il miglioramento dell'immagine con IA, l'altro l'immagine migliorata, così puoi regolare mentre guardi. Sull'immagine della modalità professionale o a schermo intero, tieni premuto il pulsante sinistro del mouse per trascinare la linea di divisione; i lati si possono scambiare
+zh:开关、风格、微调和其他画面设置现在都在「画质」页|L'interruttore, lo stile, la regolazione fine e le altre impostazioni dell'immagine ora sono nella scheda Qualità
+zh:设计|Design
+zh:新版|Nuovo
+zh:旧版|Classico
+zh:新版把导航、预览和全部快速设置放在同一个窗口里；旧版是 4.2 及更早版本的界面。两种设计的功能完全相同|Nuovo riunisce la navigazione, l'anteprima e tutta la configurazione rapida in un'unica finestra. Classico è l'interfaccia della versione 4.2 e delle precedenti. I due design hanno esattamente le stesse funzioni
+zh:更多外观设置|Altre impostazioni dell'aspetto
+zh:语言、启动方式和窗口选项在「设置」里|La lingua, l'avvio e le opzioni della finestra sono in Impostazioni
+zh:打开 PushFPS 时播放约 2 秒的开场动画，单击或按任意键可跳过|Riproduce un'introduzione di 2 secondi all'apertura di PushFPS; fai clic o premi un tasto per saltarla
+zh:展开导航栏|Espandi la navigazione
+zh:收起导航栏|Riduci la navigazione alle icone
+zh:显示右侧设置栏|Mostra il pannello delle impostazioni a destra
+zh:隐藏右侧设置栏|Nascondi il pannello delle impostazioni a destra
+zh:当前补帧方式自行估算运动，不使用此选项|Questo metodo di generazione dei fotogrammi calcola il movimento da sé e non usa questa scelta
+zh:连接采集卡后打开专业模式|Apri la Modalità Pro alla connessione di una scheda di acquisizione
+zh:关闭时留在首页，画面显示在首页中间|Disattivato: resti nella Home, dove l'immagine viene riprodotta al centro
+zh:“连接后自动全屏”已开启：连接后总是进入专业模式并全屏|"Schermo intero alla connessione" è attivo: la connessione apre sempre la Modalità Pro a schermo intero
+zh:准星保持|Blocco del mirino
+zh:准星静止而背后的画面在动时，补帧会把准星当成背景一起移动：它从原位消失，在两侧各出现一个较淡的重影。开启后，PushFPS 在屏幕中央找出准星，补帧前先把它从画面里取出，补帧后再原样放回。准星刚出现或其线条正在收放时，需要先静止片刻才会被识别。|Quando il mirino è fermo e l'immagine dietro si muove, la generazione di fotogrammi sposta il mirino insieme allo sfondo: sparisce dal suo posto e ai due lati compare una copia più tenue. Con questa opzione attiva, PushFPS trova il mirino al centro dello schermo, lo toglie dall'immagine prima della generazione di fotogrammi e lo rimette invariato subito dopo. Un mirino appena comparso, o le cui linee si stanno ancora aprendo o chiudendo, deve restare fermo un istante prima di essere riconosciuto.
+zh:已关闭：画面移动时准星可能闪烁或出现重影|Disattivato: il mirino può sfarfallare o lasciare immagini fantasma quando l'immagine si muove
+zh:已开启：准星不交给补帧，补出的每一帧里都原样放回|Attivo: il mirino resta fuori dalla generazione di fotogrammi e viene rimesso invariato in ogni fotogramma generato
+zh:当前补帧方式暂不支持：可用于 NVIDIA VFG、AMD FRC 和 PushFlow|Non ancora con questo metodo di generazione di fotogrammi: funziona con NVIDIA VFG, AMD FRC e PushFlow
+zh:正在运行：已找到准星，补出的每一帧里都原样放回|In funzione: mirino trovato. Viene rimesso invariato in ogni fotogramma generato
+zh:正在运行：画面中央还没有找到准星（背后的画面动起来才会识别）|In funzione: nessun mirino trovato finora al centro dell'immagine (viene riconosciuto quando l'immagine dietro si muove)
+zh:已开启：有画面播放并且补帧开启后开始运行|Attivo: parte quando un'immagine è in riproduzione con la generazione di fotogrammi attiva
+zh:这种补帧方式暂不支持，请换一种补帧方式|Non ancora con questo metodo di generazione di fotogrammi: scegline un altro
+zh:统计|Statistiche
+zh:返回|Indietro
+zh:延迟|Latenza
+zh:画面尺寸|Dimensioni immagine
+zh:输出帧率|Frame rate in uscita
+zh:声音延迟|Ritardo audio
+zh:去除的重复帧|Frame duplicati rimossi
+zh:镜头切换|Cambi di scena
+zh:没赶上的运动|Movimento non pronto in tempo
+zh:这台电脑的额外等待|Attesa aggiuntiva su questo computer
+zh:译文停留时间|La traduzione resta per
+zh:原字幕结束或换成下一句后，译文继续显示这么久，方便读完；下一句的译文一出来就换上。设为 0 就和原字幕一起消失|Quando la riga originale finisce o inizia la successiva, la traduzione resta per questo tempo così da poterla leggere; la traduzione successiva la sostituisce appena è pronta. Con 0 sparisce insieme alla riga originale
+zh:正在停止播放…|Arresto della riproduzione…
+zh:停止播放并测试|Ferma la riproduzione e prova
+zh:已测试：半精度在这块显卡上并不更快，继续使用全精度|Provato: la mezza precisione non è più veloce su questa scheda grafica, quindi resta in uso la precisione piena
+zh:先测试这块显卡；通过后才能开启。测试需要先停止播放|Prova prima questa scheda grafica; si può attivare dopo che la prova è stata superata. Per la prova bisogna prima fermare la riproduzione
+zh:FSR 的运动估算可以更省|La stima del movimento per FSR può essere più leggera
+zh:FSR 补帧前，PushFPS 先从画面里估算运动。改用更省的估算后每帧少占显卡，中低端显卡更容易跟上；物体边缘会粗一些，看起来变差就撤销|Prima che FSR generi un fotogramma, PushFPS stima il movimento dall'immagine. Una stima più leggera impegna meno la scheda grafica a ogni fotogramma e aiuta le schede di fascia media e bassa a tenere il passo; i bordi degli oggetti diventano un po' più grezzi. Annulla se l'immagine peggiora
+zh:改用更省的运动估算|Usa la stima del movimento più leggera
+zh:发给 PS5 的带宽请求，主机不保证达到。有线网络下 30 Mbps 或更高会更清晰；画面卡顿就调低|La banda richiesta alla PS5; la console non garantisce di raggiungerla. Su una rete cablata 30 Mbps o più danno un'immagine più nitida; abbassa il valore se l'immagine va a scatti
+zh:有画面播放时开始放大|L'upscaling parte quando un'immagine è in riproduzione
+zh:画面显示得不比原尺寸大，现在不需要放大|L'immagine non è mostrata più grande della sua dimensione: per ora non c'è nulla da ingrandire
+zh:这台电脑的图形接口不能运行放大：需要 Vulkan、Metal 或 OpenGL 4.3|L'interfaccia grafica di questo computer non può eseguire l'upscaling: servono Vulkan, Metal o OpenGL 4.3
+zh:放大没能在这块显卡上启动，画面照常显示|L'upscaling non è partito su questa scheda grafica; l'immagine viene mostrata come al solito
+zh:放大到屏幕分辨率|Upscaling alla risoluzione del tuo schermo
+zh:0 只放大不锐化；50 为 NVIDIA 默认。一次最多放大 2 倍，更大的倍数由普通缩放补足。|0 ingrandisce senza nitidezza; 50 è il valore predefinito di NVIDIA. NIS ingrandisce fino a 2× per passaggio; i fattori più grandi vengono completati con il ridimensionamento normale.
+zh:帧节奏修复|Correzione del ritmo dei fotogrammi
+zh:Linux 和 macOS 预览版：补帧、帧节奏修复和实时 HUD 锁定都是 PushFPS 自己的技术，不需要 NVIDIA、AMD 或 Intel 的组件。|Anteprima per Linux e macOS: la generazione dei fotogrammi, la Correzione del ritmo dei fotogrammi e Live HUD Lock sono tecnologie di PushFPS e non richiedono componenti NVIDIA, AMD o Intel.
+zh:一键打开所有不影响画质的低延迟设置：显卡只排队一帧（NVIDIA 显卡用 NVIDIA 低延迟），连接后进入全屏（绕过桌面合成，少等一次刷新），屏幕支持 G-SYNC/FreeSync 时用可变刷新同步（不撕裂、不跳帧）。补帧、AI 增强、HUD 锁定和帧节奏修复保持不变。关闭后恢复之前的设置|Attiva in un colpo tutte le impostazioni a bassa latenza che non costano qualità d'immagine: la scheda grafica mette in coda un solo fotogramma (NVIDIA Low Latency sulle schede NVIDIA), schermo intero alla connessione (salta il compositore del desktop, un aggiornamento di attesa in meno) e sincronizzazione a frequenza variabile sugli schermi G-SYNC/FreeSync (niente tearing né fotogrammi saltati). Generazione dei fotogrammi, miglioramento IA, blocco dell'HUD e Correzione del ritmo dei fotogrammi restano come sono. Disattivandola tornano le impostazioni di prima
+zh:已开启：运动估计用「快速」，帧节奏修复关闭。关闭后恢复原来的设置|Attivo: il movimento viene stimato in modo veloce e la Correzione del ritmo dei fotogrammi è disattivata. Disattivandolo torna quello che era impostato prima
+zh:帧节奏修复 · 已重排 %1%|Correzione del ritmo dei fotogrammi · %1% riallineato
+zh:帧节奏修复 · 等待去重测出帧率|Correzione del ritmo dei fotogrammi · in attesa che la rimozione dei duplicati misuri il frame rate
+zh:引擎未接受帧节奏修复，原设置保留|Il motore non ha accettato la Correzione del ritmo dei fotogrammi; resta l'impostazione precedente
+zh:黑边|Bande
+zh:裁切|Ritaglia
+zh:拉伸|Allunga
+zh:裁剪和缩放|Ritaglia e ridimensiona
+zh:宽屏填充|Riempimento widescreen
+zh:氛围填充|Ambiente

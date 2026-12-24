@@ -91,6 +91,8 @@ class QmlPlayerBridge : public QObject {
     Q_PROPERTY(bool fgStrict READ fgStrict WRITE setFgStrict NOTIFY settingsChanged)
     Q_PROPERTY(bool fgLowQueue READ fgLowQueue WRITE setFgLowQueue NOTIFY settingsChanged)
     Q_PROPERTY(int nvidiaLowLatency READ nvidiaLowLatency WRITE setNvidiaLowLatency NOTIFY presentationChanged)
+    // PushFPS 4.8: the engine's latency profile (0 balanced, 1 lowest delay, 2 smoothest; PresentationSettings.h).
+    Q_PROPERTY(int latencyProfile READ latencyProfile WRITE setLatencyProfile NOTIFY presentationChanged)
     Q_PROPERTY(bool nvidiaLowLatencyAvailable READ nvidiaLowLatencyAvailable NOTIFY effectCapabilitiesChanged)
 
     // --- colour settings ---------------------------------------------------
@@ -175,6 +177,9 @@ class QmlPlayerBridge : public QObject {
     // Magewell Pro Capture low-latency mode (MagewellCapture.h): whether the selected device is
     // one, and a one-line state (active with its latency, missing runtime, or why it fell back).
     Q_PROPERTY(bool captureMagewellDevice READ captureMagewellDevice NOTIFY captureChanged)
+    // PushFPS: false when the build has no Magewell / Blackmagic SDK (the rows for those paths are hidden).
+    Q_PROPERTY(bool captureMagewellBuilt READ captureMagewellBuilt CONSTANT)
+    Q_PROPERTY(bool captureBlackmagicNativeBuilt READ captureBlackmagicNativeBuilt CONSTANT)
     Q_PROPERTY(QString captureMagewellStatus READ captureMagewellStatus NOTIFY snapshotChanged)
 
     // --- screen-capture dialog ---------------------------------------------
@@ -223,11 +228,20 @@ class QmlPlayerBridge : public QObject {
     // enabled, background, state: off|starting|connected|pin|recovering|failed|
     // nopair, message, keepaliveFps (-1 = not yet), pad, gyro, touch}
     Q_PROPERTY(QVariantMap ps5Control READ ps5Control NOTIFY ps5ControlChanged)
+    // PushFPS: the keyboard and mouse as a controller (ui/PushKbmCapture.h, bridge/PushKbm.cpp).
+    // {built, on, available, captured, target: ""|ps5|ps5control|xbox, releaseName, listenControl, listenSlot}
+    Q_PROPERTY(QVariantMap pushKbm READ pushKbm NOTIFY pushKbmChanged)
+    // PushFPS: the Discord status (ui/PushDiscordPresence.h, bridge/PushDiscord.cpp).
+    // {on, state: off|looking|connected|refused, showing (Discord shows the line now), picture (a console plays)}
+    Q_PROPERTY(QVariantMap pushDiscord READ pushDiscord NOTIFY pushDiscordChanged)
     // PC streaming (Moonlight / Sunshine): hosts, pairing, apps and stream settings live in
     // `moonlight` (null when the build has no Moonlight); capture state and the stats overlay here.
     Q_PROPERTY(QObject* moonlight READ moonlightModel CONSTANT)
     // Xbox home streaming (unofficial): sign-in, consoles and stream state; null without Xbox support.
     Q_PROPERTY(QObject* xbox READ xboxModel CONSTANT)
+    // PushFPS 4.7: Native mode, PushFPS Native set up from inside PushFPS (ui/PushNativeMode.h). Always an object;
+    // its `installed` says whether the package is in <PushFPS folder>\native (the page exists only then).
+    Q_PROPERTY(QObject* pushNative READ pushNativeModel CONSTANT)
     Q_PROPERTY(bool moonlightCaptured READ moonlightCaptured NOTIFY moonlightUiChanged)
     Q_PROPERTY(bool moonlightStatsVisible READ moonlightStatsVisible WRITE setMoonlightStatsVisible NOTIFY moonlightUiChanged)
 
@@ -505,6 +519,7 @@ class QmlPlayerBridge : public QObject {
     Q_PROPERTY(QObject* nvidiaVrrProfile READ nvidiaVrrProfile CONSTANT)
     Q_PROPERTY(QObject* liveTranslation READ liveTranslation CONSTANT)
     Q_PROPERTY(int vrrState READ vrrState NOTIFY perfChanged)
+    Q_PROPERTY(bool vrrAmd READ vrrAmd NOTIFY perfChanged)
     Q_PROPERTY(QString vrrHint READ vrrHint NOTIFY perfChanged)
     // Display state of the shown monitor for the 信号 card: Windows HDR (-1
     // unknown, 0 off, 1 on), refresh rate (0 unknown) and a short VRR summary.
@@ -729,7 +744,9 @@ public:
     void setFgStrict(bool value);
     bool fgLowQueue() const;
     int nvidiaLowLatency() const;
+    int latencyProfile() const;
     void setNvidiaLowLatency(int value);
+    void setLatencyProfile(int value);
     bool nvidiaLowLatencyAvailable() const;
     void setFgLowQueue(bool value);
 
@@ -764,6 +781,8 @@ public:
     bool captureBlackmagicDevice() const;
     bool captureForceSdr() const;
     bool captureMagewellDevice() const;
+    bool captureMagewellBuilt() const;
+    bool captureBlackmagicNativeBuilt() const;
     QString captureMagewellStatus() const;
     void setCaptureForceSdr(bool value);
     bool captureFlipVertical() const;
@@ -875,12 +894,30 @@ public:
     Q_INVOKABLE void ps5Wake();
     Q_INVOKABLE void ps5Forget();
     Q_INVOKABLE void ps5OpenAccountChecker();
+    // PushFPS: the address Sony's sign-in page landed on (or its code); fills in the Account ID.
+    Q_INVOKABLE void ps5FinishSignIn(const QString& pasted);
     Q_INVOKABLE void ps5SendLoginPin(const QString& pin);
+    // PushFPS voice chat: mute or unmute this PC's microphone in a PS5 stream (shortcut micMute, F2 unless changed).
+    Q_INVOKABLE void ps5ToggleMicMute();
     Q_INVOKABLE void ps5Cancel();
     Q_INVOKABLE void ps5Calibrate();
     // key: enabled | background (saved preferences ps5CaptureControl / ps5ControlBackground).
     Q_INVOKABLE void ps5ControlSet(const QString& key, const QVariant& value);
     Q_INVOKABLE void ps5ControlRestart();
+    // PushFPS mouse and keyboard: take or give back (a click on the picture), ask for the next key for a
+    // control's input slot (answered by pushKbmBinding), an input's name, a preset's inputs by control id,
+    // the default settings, and the controls in their order. pushKbmCapture(true) while switched on and no
+    // session can take them says why (a notice) instead.
+    Q_INVOKABLE void pushKbmCapture(bool on);
+    Q_INVOKABLE void pushKbmListen(int control, int slot);
+    Q_INVOKABLE void pushKbmStopListening();
+    Q_INVOKABLE QString pushKbmInputName(int code) const;
+    Q_INVOKABLE QVariantMap pushKbmPresetMap(const QString& id) const;
+    Q_INVOKABLE QVariantMap pushKbmDefaults() const;
+    Q_INVOKABLE QStringList pushKbmControls() const;
+    QVariantMap pushKbm() const;
+    QVariantMap pushDiscord() const;
+    QObject* pushNativeModel() const;
     QString remotePlayHost() const;
     void setRemotePlayHost(const QString& value);
     QString remotePlayPin() const;
@@ -907,6 +944,7 @@ public:
     QVariantMap shortcuts() const;
     Q_INVOKABLE bool setShortcut(const QString& action, const QString& sequence);
     Q_INVOKABLE void resetShortcuts();
+    Q_INVOKABLE bool clearShortcut(const QString& action);
     int uiScaleActive() const;
     bool obsGameCaptureActive() const;
     bool overlayCompatActive() const;
@@ -1207,6 +1245,7 @@ public:
     QObject* liveTranslation() const;
     void setVariableRefresh(bool value);
     int vrrState() const;
+    bool vrrAmd() const;
     QString vrrHint() const;
     int displayHdr() const;
     double displayRefreshHz() const;
@@ -1685,6 +1724,9 @@ signals:
     void nodeAnchorsChanged();
     void ps5Changed();
     void ps5ControlChanged();
+    void pushKbmChanged();
+    void pushDiscordChanged();
+    void pushKbmBinding(int control, int slot, int code);
     void moonlightUiChanged();
     void imageBatchChanged();
     void audioDevicesChanged();
@@ -1835,6 +1877,14 @@ private:
     bool captureCardLive() const;
     void tickMoonlight();
     void tickXbox();
+    void setupKbm();
+    void pushApplyKbm();
+    void tickKbm();
+    void tickDiscord();
+    void kbmSend(bool movement);
+    void refreshKbmState();
+    QString kbmWaitingText() const;
+    void kbmSayWaiting(bool fromClick);
     void tickPlaylist();
 #ifdef VEYRA_ENABLE_XBOX
     void setupXbox();

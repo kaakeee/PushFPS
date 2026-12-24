@@ -1647,6 +1647,9 @@ VPage {
                     // 档位与作者原版一致（只有数字档）；自动选择由下方独立开关控制。
                     hint: veyra.fgDisplayHint.length > 0 ? veyra.fgDisplayHint : veyra.fgMaxMultiplier + qsTr("X 为上限")
                     hintColor: veyra.fgDisplayHint.length > 0 ? Theme.warn : Theme.t3
+                    // (PushFPS 4.2.2) One of the two is shown; in one layout they can never stand on top of each other.
+                    RowLayout {
+                    spacing: 0
                     VSeg {
                         objectName: "node-fg-multiplier"
                         visible: veyra.fgBackendName !== "vfg"
@@ -1660,6 +1663,7 @@ VPage {
                         options: veyra.fgMultiplierChoices
                         value: String(veyra.fgMultiplier) + "X"
                         onPicked: id => veyra.fgMultiplier = Number(id)
+                    }
                     }
                 }
                 VRow {
@@ -1681,6 +1685,10 @@ VPage {
                         onPicked: id => veyra.vfgQuality = Number(id)
                     }
                 }
+                // The VFG performance edition (4.8, PushVfgPerfRow.qml): off unless switched on.
+                PushVfgPerfRow { name: "node-vfg-perf"; visible: veyra.fgBackendName === "vfg" }
+                // Hitch fill (4.8, PushHitchFillRow.qml): off unless switched on.
+                PushHitchFillRow { name: "node-hitch-fill"; visible: veyra.fgBackendName === "vfg" }
                 VRow {
                     label: qsTr("PushFlow 档位")
                     visible: veyra.fgBackendName === "pushflow"
@@ -1734,10 +1742,19 @@ VPage {
                     VSwitch { objectName: "node-hud-lock"; checked: veyra.hudLock; onToggled: checked => veyra.hudLock = checked }
                 }
                 VRow {
+                    id: nodeFgMotionRow
+                    objectName: "node-fg-motion-row"
                     label: qsTr("补帧运动来源")
-                    visible: veyra.fgBackendName !== "vfg"
-                    hint: qsTr("XeSS 默认零运动；FSR 仍有自身的光流计算")
-                    VSeg { objectName: "node-fg-motion"; options: [{id:"0",label:qsTr("零运动")},{id:"1",label:qsTr("光流")}]; current: String(veyra.fgMotionSource); onPicked: id => veyra.fgMotionSource = Number(id) }
+                    // (PushFPS 4.3.1) As in the list (ProPage.qml): shown for every method, greyed out with
+                    // the reason for the methods that work out the motion themselves.
+                    readonly property bool ownMotion: ["vfg", "amdfrc", "pushflow"].indexOf(veyra.fgBackendName) >= 0
+                    hint: ownMotion ? qsTr("当前补帧方式自行估算运动，不使用此选项") : qsTr("XeSS 默认零运动；FSR 仍有自身的光流计算")
+                    VSeg {
+                        objectName: "node-fg-motion"
+                        options: [{id:"0",label:qsTr("零运动"),disabled:nodeFgMotionRow.ownMotion},{id:"1",label:qsTr("光流"),disabled:nodeFgMotionRow.ownMotion}]
+                        current: nodeFgMotionRow.ownMotion ? "" : String(veyra.fgMotionSource)
+                        onPicked: id => { if (!nodeFgMotionRow.ownMotion) veyra.fgMotionSource = Number(id) }
+                    }
                 }
                 VRow {
                     label: qsTr("严格补帧节奏")

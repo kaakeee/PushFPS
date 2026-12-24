@@ -7,6 +7,7 @@
 #include <string>
 namespace veyra::sink {
 struct WavePcmFormat;
+enum class CaptureVideoSyncClock { StreamPts, RemotePlayArrival };
 struct CaptureAudioState {
     bool available=false,running=false,clockEstimated=true,limited=false;
     bool outputRecovering=false;
@@ -35,17 +36,23 @@ public:
     ~CaptureAudioSession();
     bool configure(const WavePcmFormat&);
     bool configure(const WAVEFORMATEX&,size_t formatBytes=sizeof(WAVEFORMATEX));
-    bool start(std::wstring excludedEndpoint={});
+    bool start(std::wstring excludedEndpoint={},
+               CaptureVideoSyncClock clock=CaptureVideoSyncClock::StreamPts);
     void stop();
     bool push(const void* data,size_t bytes,double ptsMs,bool discontinuity);
     // Arrival is the matching original capture frame, not the latest callback.
-    // Omit only for sources with their own existing timestamp contract (PS5).
+    // Omit only when the source did not carry the matching frame's arrival.
     void videoPresented(double ptsMs,int64_t host100ns,std::optional<int64_t> arrival100ns={});
     // Invalidate software presentation.  A video graph rebuild can preserve
     // the audio clock; callers that are actually pausing the transport may
     // request the old audio reset explicitly.
     void videoReset(bool resetAudio=true);
     void setGain(float);
+    // PushFPS (4.5.3), for a source whose video PTS are estimated here (PS5 Remote Play): automatic sync
+    // takes only the measured time each shown frame spent in PushFPS (presented minus its own arrival),
+    // and sound starts once that time has settled (at most two seconds' wait). Capture cards keep the
+    // rule they always had.
+    void setMeasuredVideoDelay(bool);
     // Records that the input arrived as a decoded bitstream (capture passthrough).
     void setInputBitstream(std::wstring kind);
     // 0 automatic, 1 manual, 2 off. Positive offset delays sound.
