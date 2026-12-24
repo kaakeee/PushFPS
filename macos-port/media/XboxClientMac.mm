@@ -195,7 +195,7 @@ struct XboxClientMac::Impl {
             veyra::log::info("xbox", "streaming region " + access.regionName + " host " + host);
 
             setState(XboxUiStats::State::Starting, "Despertando tu Xbox Series S y preparando transmisión…");
-            sessionId = api->play(serverId, locale);
+            sessionId = api->play(serverId, locale, veyra::xbox::PushStreamSize::QuadHd);
             veyra::log::info("xbox", "session " + sessionId);
 
             bool connectSent = false;
@@ -231,6 +231,7 @@ struct XboxClientMac::Impl {
 
             setState(XboxUiStats::State::Connecting, "Estableciendo enlace WebRTC directo con la Xbox…");
             rtc = std::make_unique<veyra::xbox::WebRtcSession>();
+            rtc->setStreamSize(veyra::xbox::PushStreamSize::QuadHd);
 
             veyra::xbox::WebRtcCallbacks callbacks;
             callbacks.video = [this](std::vector<uint8_t>&& unit, uint32_t rtp, int64_t arrival) {

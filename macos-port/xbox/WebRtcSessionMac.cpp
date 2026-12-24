@@ -330,6 +330,9 @@ bool WebRtcSession::sendMessageJson(const std::string& text) {
 }
 
 bool WebRtcSession::sendClientConfig() {
+    const auto ext = pushStreamExtent(streamSize_);
+    const uint32_t w = (streamSize_ == PushStreamSize::Auto) ? 2560u : ext.width;
+    const uint32_t h = (streamSize_ == PushStreamSize::Auto) ? 1440u : ext.height;
     bool sent = true;
     sent &= sendMessageJson(message("/streaming/systemUi/configuration", {{"version", {0, 2, 0}}, {"systemUis", {10, 19, 31, 27, 32, -44, 40, 41, -43}}}));
     sent &= sendMessageJson(message("/streaming/properties/clientappinstallidchanged", {{"clientAppInstallId", "c97d7ee0-73b2-4239-bf1d-9d805a338429"}}));
@@ -337,8 +340,8 @@ bool WebRtcSession::sendClientConfig() {
     sent &= sendMessageJson(message("/streaming/characteristics/touchinputenabledchanged", {{"touchInputEnabled", false}}));
     sent &= sendMessageJson(message("/streaming/characteristics/clientdevicecapabilities", json::object()));
     sent &= sendMessageJson(message("/streaming/characteristics/dimensionschanged", {
-        {"horizontal", 2560}, {"vertical", 1440}, {"preferredWidth", 2560}, {"preferredHeight", 1440},
-        {"safeAreaLeft", 0}, {"safeAreaTop", 0}, {"safeAreaRight", 2560}, {"safeAreaBottom", 1440}, {"supportsCustomResolution", true}}));
+        {"horizontal", w}, {"vertical", h}, {"preferredWidth", w}, {"preferredHeight", h},
+        {"safeAreaLeft", 0}, {"safeAreaTop", 0}, {"safeAreaRight", w}, {"safeAreaBottom", h}, {"supportsCustomResolution", true}}));
     return sent;
 }
 
@@ -353,8 +356,14 @@ void WebRtcSession::onMessageChannel(const std::string& text) {
                 return sendBinary(control_, reinterpret_cast<const uint8_t*>(s.data()), s.size());
             };
             bool initialized = sendControl(json{{"message", "authorizationRequest"}, {"accessKey", "4BDB3609-C1F1-4195-9B37-FEFF45DA8B8E"}}.dump());
-            initialized &= sendControl(json{{"message", "gamepadChanged"}, {"gamepadIndex", 0}, {"wasAdded", false}}.dump());
-            initialized &= sendControl(json{{"message", "gamepadChanged"}, {"gamepadIndex", 0}, {"wasAdded", true}}.dump());
+            // PushFPS 4.6.1 PushPadRegistration: announce "removed" first, then "added" 500 ms later via sendPadAddIfDue()
+            // so the console never races registration and drops controller input.
+            const bool removed = sendControl(json{{"message", "gamepadChanged"}, {"gamepadIndex", 0}, {"wasAdded", false}}.dump());
+            initialized &= removed;
+            if (removed) {
+                std::lock_guard lock(gate_->mutex);
+                padRegistration_.removed(std::chrono::steady_clock::now());
+            }
             if (input_ && input_->isOpen()) {
                 const auto report = clientMetadataReport(0, nowMs(), 0);
                 initialized &= sendBinary(input_, report.data(), report.size());
@@ -405,16 +414,29 @@ void WebRtcSession::onInputChannel(const uint8_t* data, size_t size) {
     }
 }
 
+void WebRtcSession::sendPadAddIfDue() {
+    if (closed_ || !padRegistration_.addDue(std::chrono::steady_clock::now())) return;
+    const std::string added = json{{"message", "gamepadChanged"}, {"gamepadIndex", 0}, {"wasAdded", true}}.dump();
+    if (sendBinary(control_, reinterpret_cast<const uint8_t*>(added.data()), added.size())) {
+        log::info("xbox", "controller announced to the console (pad 0 added)");
+    } else {
+        log::warn("xbox", "pad 0 added could not be sent on the control channel");
+    }
+}
+
 void WebRtcSession::sendGamepad(const GamepadFrame& frame) {
     std::lock_guard lock(gate_->mutex);
     if (!gate_->open || !handshakeDone_) return;
+    sendPadAddIfDue();
     const auto report = gamepadReport(++inputSequence_, nowMs(), {frame});
     sendBinary(input_, report.data(), report.size());
 }
 
 void WebRtcSession::videoPresented(uint32_t rtp, int64_t arrival, int64_t submitted, int64_t decoded, int64_t presented) {
     std::lock_guard lock(gate_->mutex);
-    if (!gate_->open || !handshakeDone_ || (feedbackSent_ && rtp == lastFeedbackRtp_)) return;
+    if (!gate_->open || !handshakeDone_) return;
+    sendPadAddIfDue();
+    if (feedbackSent_ && rtp == lastFeedbackRtp_) return;
     const auto origin = std::chrono::duration_cast<std::chrono::nanoseconds>(origin_.time_since_epoch()).count() / 100;
     const auto ms = [origin](int64_t stamp) { return uint32_t(uint64_t(std::max<int64_t>(0, stamp - origin) / 10000)); };
     const auto report = videoFeedbackReport(++inputSequence_, nowMs(), {rtp, ms(arrival), ms(submitted), ms(decoded), ms(presented)});
@@ -448,6 +470,7 @@ void WebRtcSession::close() {
         gate_->open = false;
         handshakeDone_ = false;
         connected_ = false;
+        padRegistration_.clear();
     }
     for (const auto& dc : {chat_, control_, input_, message_}) if (dc) dc->resetCallbacks();
     if (audio_) audio_->resetCallbacks();

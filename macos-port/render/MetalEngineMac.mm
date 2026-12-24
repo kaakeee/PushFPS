@@ -180,9 +180,26 @@ struct MetalEngineMac::Impl {
         if (metallibPath) {
             lib = [device newLibraryWithURL:[NSURL fileURLWithPath:metallibPath] error:&err];
         }
+        if (!lib) {
+            NSString* srcPath = [[NSBundle mainBundle] pathForResource:@"PushFPSMotion" ofType:@"metal"];
+            if (srcPath) {
+                NSString* src = [NSString stringWithContentsOfFile:srcPath encoding:NSUTF8StringEncoding error:&err];
+                if (src) {
+                    MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
+                    opts.fastMathEnabled = YES;
+                    lib = [device newLibraryWithSource:src options:opts error:&err];
+                    if (lib) {
+                        veyra::log::info("metal-engine", "Compiled PushFPSMotion.metal at runtime via Metal.framework");
+                    } else {
+                        veyra::log::error("metal-engine", std::string("Runtime compile of PushFPSMotion.metal failed: ") +
+                                          (err ? err.localizedDescription.UTF8String : "unknown"));
+                    }
+                }
+            }
+        }
         if (!lib) lib = [device newDefaultLibrary];
         if (!lib) {
-            veyra::log::error("metal-engine", "Could not load PushFPS.metallib for compute kernels");
+            veyra::log::error("metal-engine", "Could not load PushFPS.metallib or PushFPSMotion.metal for compute kernels");
             return;
         }
 

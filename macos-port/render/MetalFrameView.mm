@@ -145,9 +145,23 @@ int64_t nowNs() {
     if (metallibPath) {
         lib = [dev newLibraryWithURL:[NSURL fileURLWithPath:metallibPath] error:&err];
     }
+    if (!lib) {
+        NSString* srcPath = [[NSBundle mainBundle] pathForResource:@"PushFPS" ofType:@"metal"];
+        if (srcPath) {
+            NSString* src = [NSString stringWithContentsOfFile:srcPath encoding:NSUTF8StringEncoding error:&err];
+            if (src) {
+                MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
+                opts.fastMathEnabled = YES;
+                lib = [dev newLibraryWithSource:src options:opts error:&err];
+                if (lib) {
+                    veyra::log::info("metal", "Compiled PushFPS.metal at runtime via Metal.framework");
+                }
+            }
+        }
+    }
     if (!lib) lib = [dev newDefaultLibrary];
     if (!lib) {
-        veyra::log::error("metal", std::string("failed to load PushFPS.metallib: ") +
+        veyra::log::error("metal", std::string("failed to load PushFPS.metallib or PushFPS.metal: ") +
                           (err ? err.localizedDescription.UTF8String : "not found"));
         return;
     }

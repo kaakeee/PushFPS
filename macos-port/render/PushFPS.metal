@@ -114,22 +114,26 @@ fragment float4 pushfps_fragment(VertexOut in [[stage_in]],
     const bool isNv12 = (u.isNv12 > 0.5);
     float3 color;
 
-    // Evaluate game-preset HUD protection boxes (e.g. GTA VI minimap, health, weapon/wanted).
+    // Evaluate game-preset HUD protection boxes (rectangles and ellipses matching v4.8.0 NrProtection).
     float boxWeight = 0.0;
     bool onOutline = false;
     const int nBoxes = int(u.hudBoxCount + 0.5);
     const float feather = max(u.hudFeatherPx, 1.0);
     for (int i = 0; i < 4; ++i) {
         if (i >= nBoxes) break;
-        const float4 b = u.hudBoxes[i];
-        const float2 pxMin = b.xy * u.frameSize;
-        const float2 pxMax = b.zw * u.frameSize;
-        const float dLeft   = p.x - pxMin.x;
-        const float dRight  = pxMax.x - p.x;
-        const float dTop    = p.y - pxMin.y;
-        const float dBottom = pxMax.y - p.y;
-        const float minD = min(min(dLeft, dRight), min(dTop, dBottom));
-        const float w = clamp(minD / feather, 0.0, 1.0);
+        float4 r = u.hudBoxes[i] * float4(u.frameSize, u.frameSize);
+        const bool isEllipse = (r.z < r.x);
+        if (isEllipse) r = float4(r.z, r.y, r.x, r.w);
+        if (r.z <= r.x || r.w <= r.y) continue;
+        float minD;
+        if (isEllipse) {
+            const float2 centre = (r.xy + r.zw) * 0.5;
+            const float2 axis = max((r.zw - r.xy) * 0.5, float2(1e-3));
+            minD = (1.0 - length((p - centre) / axis)) * min(axis.x, axis.y);
+        } else {
+            minD = min(min(p.x - r.x, r.z - p.x), min(p.y - r.y, r.w - p.y));
+        }
+        const float w = smoothstep(0.0, feather, minD);
         boxWeight = max(boxWeight, w);
         if (u.showHudOutline > 0.5 && minD >= 0.0 && minD <= 2.2) {
             onOutline = true;
@@ -144,10 +148,13 @@ fragment float4 pushfps_fragment(VertexOut in [[stage_in]],
         const float2 vf = fieldF.sample(linearClamp, uv).xy;
         const float2 vk = -fieldK.sample(linearClamp, uv).xy;
 
-        const float2 uvA1 = (p - t * vf) * invSize;
-        const float2 uvB1 = (p + (1.0 - t) * vf) * invSize;
-        const float2 uvA2 = (p - t * vk) * invSize;
-        const float2 uvB2 = (p + (1.0 - t) * vk) * invSize;
+        // Clamp warped UVs strictly inside texel centers (v4.8.0 border white-edge fix during fast pans)
+        const float2 uvMin = invSize * 0.5;
+        const float2 uvMax = float2(1.0) - invSize * 0.5;
+        const float2 uvA1 = clamp((p - t * vf) * invSize, uvMin, uvMax);
+        const float2 uvB1 = clamp((p + (1.0 - t) * vf) * invSize, uvMin, uvMax);
+        const float2 uvA2 = clamp((p - t * vk) * invSize, uvMin, uvMax);
+        const float2 uvB2 = clamp((p + (1.0 - t) * vk) * invSize, uvMin, uvMax);
 
         const float3 a1 = sampleFrame(texA_Y, texA_CbCr, linearClamp, uvA1, isNv12);
         const float3 b1 = sampleFrame(texB_Y, texB_CbCr, linearClamp, uvB1, isNv12);

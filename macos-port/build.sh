@@ -16,12 +16,17 @@ fi
 
 mkdir -p "$BUILD/obj"
 
-echo "==> [1/5] Compiling Metal shaders (PushFPS.metal + PushFPSMotion.metal -> PushFPS.metallib)"
-xcrun -sdk macosx metal -c -O2 -mmacosx-version-min=14.0 \
-    "$PORT_DIR/render/PushFPS.metal" -o "$BUILD/PushFPS.air"
-xcrun -sdk macosx metal -c -O2 -mmacosx-version-min=14.0 \
-    "$PORT_DIR/render/PushFPSMotion.metal" -o "$BUILD/PushFPSMotion.air"
-xcrun -sdk macosx metallib "$BUILD/PushFPS.air" "$BUILD/PushFPSMotion.air" -o "$BUILD/PushFPS.metallib"
+echo "==> [1/5] Preparing Metal shaders (PushFPS.metal + PushFPSMotion.metal)"
+HAVE_METALLIB=0
+if xcrun -sdk macosx metal -c -O2 -mmacosx-version-min=14.0 \
+        "$PORT_DIR/render/PushFPS.metal" -o "$BUILD/PushFPS.air" 2>/dev/null && \
+   xcrun -sdk macosx metal -c -O2 -mmacosx-version-min=14.0 \
+        "$PORT_DIR/render/PushFPSMotion.metal" -o "$BUILD/PushFPSMotion.air" 2>/dev/null && \
+   xcrun -sdk macosx metallib "$BUILD/PushFPS.air" "$BUILD/PushFPSMotion.air" -o "$BUILD/PushFPS.metallib" 2>/dev/null; then
+    HAVE_METALLIB=1
+else
+    echo "    (MetalToolchain offline compiler not installed; bundling .metal sources for instant Metal.framework runtime compilation)"
+fi
 
 echo "==> [2/5] Compiling C++ & Objective-C++ modules (arm64)"
 COMMON_INCLUDES=(
@@ -89,7 +94,11 @@ rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 cp "$BUILD/PushFPS" "$APP_BUNDLE/Contents/MacOS/PushFPS"
 chmod +x "$APP_BUNDLE/Contents/MacOS/PushFPS"
-cp "$BUILD/PushFPS.metallib" "$APP_BUNDLE/Contents/Resources/PushFPS.metallib"
+cp "$PORT_DIR/render/PushFPS.metal" "$APP_BUNDLE/Contents/Resources/PushFPS.metal"
+cp "$PORT_DIR/render/PushFPSMotion.metal" "$APP_BUNDLE/Contents/Resources/PushFPSMotion.metal"
+if [ "$HAVE_METALLIB" = "1" ] && [ -f "$BUILD/PushFPS.metallib" ]; then
+    cp "$BUILD/PushFPS.metallib" "$APP_BUNDLE/Contents/Resources/PushFPS.metallib"
+fi
 if [ -f "$REPO_ROOT/assets/PushFPS.icns" ]; then
     cp "$REPO_ROOT/assets/PushFPS.icns" "$APP_BUNDLE/Contents/Resources/PushFPS.icns"
 fi
@@ -116,9 +125,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>4.2.1</string>
+    <string>4.8.0</string>
     <key>CFBundleVersion</key>
-    <string>4.2.1-macos-metal</string>
+    <string>4.8.0-macos-metal</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>
@@ -145,5 +154,5 @@ PLIST
 echo "==> [5/5] Ad-hoc signing PushFPS.app"
 codesign --force --deep --sign - "$APP_BUNDLE"
 codesign --verify --deep --strict "$APP_BUNDLE"
-ls -lh "$APP_BUNDLE/Contents/MacOS/PushFPS" "$APP_BUNDLE/Contents/Resources/PushFPS.metallib"
+ls -lh "$APP_BUNDLE/Contents/MacOS/PushFPS" "$APP_BUNDLE/Contents/Resources/"
 echo "==> BUILD SUCCEEDED: $APP_BUNDLE"
