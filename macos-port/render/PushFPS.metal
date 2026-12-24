@@ -156,10 +156,10 @@ fragment float4 pushfps_fragment(VertexOut in [[stage_in]],
         const float2 uvA2 = clamp((p - t * vk) * invSize, uvMin, uvMax);
         const float2 uvB2 = clamp((p + (1.0 - t) * vk) * invSize, uvMin, uvMax);
 
-        const float3 a1 = sampleFrame(texA_Y, texA_CbCr, linearClamp, uvA1, isNv12);
-        const float3 b1 = sampleFrame(texB_Y, texB_CbCr, linearClamp, uvB1, isNv12);
-        const float3 a2 = sampleFrame(texA_Y, texA_CbCr, linearClamp, uvA2, isNv12);
-        const float3 b2 = sampleFrame(texB_Y, texB_CbCr, linearClamp, uvB2, isNv12);
+        const float3 a1 = sampleFrameCAS(texA_Y, texA_CbCr, linearClamp, uvA1, invSize, isNv12, u.sharpness);
+        const float3 b1 = sampleFrameCAS(texB_Y, texB_CbCr, linearClamp, uvB1, invSize, isNv12, u.sharpness);
+        const float3 a2 = sampleFrameCAS(texA_Y, texA_CbCr, linearClamp, uvA2, invSize, isNv12, u.sharpness);
+        const float3 b2 = sampleFrameCAS(texB_Y, texB_CbCr, linearClamp, uvB2, invSize, isNv12, u.sharpness);
 
         const float e1 = dot(abs(a1 - b1), float3(1.0 / 3.0));
         const float e2 = dot(abs(a2 - b2), float3(1.0 / 3.0));

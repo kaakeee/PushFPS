@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #import "MetalFrameView.h"
 #import <Metal/Metal.h>
+#import <MetalFX/MetalFX.h>
 #import <QuartzCore/CAMetalLayer.h>
 
 #include "veyra/Log.h"
@@ -58,7 +59,16 @@ int64_t nowNs() {
 
     int _hudBoxCount;
     simd_float4 _hudBoxes[4];
+
+    // Apple MetalFX hardware Spatial Super-Resolution (e.g. 1080p/1440p -> 4K 3840x2160 TV at 60/120 FPS)
+    id<MTLFXSpatialScaler> _fxScaler;
+    id<MTLTexture> _fxInTex;
+    id<MTLTexture> _fxOutTex;
+    int _fxInW, _fxInH, _fxOutW, _fxOutH;
+    BOOL _metalFXActive;
 }
+
+@synthesize metalFXActive = _metalFXActive;
 
 - (instancetype)initWithFrame:(NSRect)frameRect device:(id<MTLDevice>)device {
     id<MTLDevice> dev = device ?: MTLCreateSystemDefaultDevice();
@@ -132,6 +142,64 @@ int64_t nowNs() {
         ml.displaySyncEnabled = YES;
     }
     [self updateDrawableResolution];
+}
+
+- (void)viewDidChangeBackingProperties {
+    [super viewDidChangeBackingProperties];
+    // Re-lock drawable resolution cleanly when dragged onto an external 4K TV / HDMI monitor
+    [self updateDrawableResolution];
+}
+
+- (BOOL)ensureMetalFXForInputW:(int)inW inH:(int)inH outW:(int)outW outH:(int)outH {
+    id<MTLDevice> dev = self.device;
+    if (!dev || inW < 64 || inH < 64 || outW <= inW || outH <= inH) return NO;
+    if (![MTLFXSpatialScalerDescriptor supportsDevice:dev]) return NO;
+    if (_fxScaler && _fxInTex && _fxOutTex &&
+        _fxInW == inW && _fxInH == inH && _fxOutW == outW && _fxOutH == outH) {
+        return YES;
+    }
+
+    MTLFXSpatialScalerDescriptor* desc = [[MTLFXSpatialScalerDescriptor alloc] init];
+    desc.colorTextureFormat = MTLPixelFormatBGRA8Unorm;
+    desc.outputTextureFormat = MTLPixelFormatBGRA8Unorm;
+    desc.inputWidth = NSUInteger(inW);
+    desc.inputHeight = NSUInteger(inH);
+    desc.outputWidth = NSUInteger(outW);
+    desc.outputHeight = NSUInteger(outH);
+    desc.colorProcessingMode = MTLFXSpatialScalerColorProcessingModePerceptual;
+
+    id<MTLFXSpatialScaler> scaler = [desc newSpatialScalerWithDevice:dev];
+    if (!scaler) return NO;
+
+    MTLTextureDescriptor* inDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                      width:NSUInteger(inW)
+                                                                                     height:NSUInteger(inH)
+                                                                                  mipmapped:NO];
+    inDesc.storageMode = MTLStorageModePrivate;
+    inDesc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | scaler.colorTextureUsage;
+    id<MTLTexture> inTex = [dev newTextureWithDescriptor:inDesc];
+
+    MTLTextureDescriptor* outDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                       width:NSUInteger(outW)
+                                                                                      height:NSUInteger(outH)
+                                                                                   mipmapped:NO];
+    outDesc.storageMode = MTLStorageModePrivate;
+    outDesc.usage = MTLTextureUsageShaderRead | scaler.outputTextureUsage;
+    id<MTLTexture> outTex = [dev newTextureWithDescriptor:outDesc];
+
+    if (!inTex || !outTex) return NO;
+
+    _fxScaler = scaler;
+    _fxInTex = inTex;
+    _fxOutTex = outTex;
+    _fxInW = inW;
+    _fxInH = inH;
+    _fxOutW = outW;
+    _fxOutH = outH;
+    veyra::log::info("metalfx", "Apple MetalFX Spatial Super-Resolution active: " +
+                     std::to_string(inW) + "x" + std::to_string(inH) + " -> " +
+                     std::to_string(outW) + "x" + std::to_string(outH));
+    return YES;
 }
 
 - (void)setupMetalPipeline {
@@ -238,11 +306,11 @@ int64_t nowNs() {
     if (!rpd || !drawable) return;
 
     id<MTLCommandBuffer> cb = [_cmdQueue commandBuffer];
-    id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rpd];
 
     std::shared_ptr<const pushfps_mac::MetalFrame> keepA;
     std::shared_ptr<const pushfps_mac::MetalFrame> keepB;
     std::shared_ptr<const pushfps_mac::MetalPairFields> keepFields;
+    bool drewFrame = false;
 
     if (engine) {
         const auto pick = engine->pick(nowNs());
@@ -282,9 +350,16 @@ int64_t nowNs() {
                 srcRect = simd_make_float4((1.0f - sw) * 0.5f, (1.0f - sh) * 0.5f, (1.0f + sw) * 0.5f, (1.0f + sh) * 0.5f);
             }
 
+            static const int kOutH[3] = {1080, 1440, 2160};
+            const int targetH = kOutH[std::clamp(_upscaleMode, 0, 2)];
+            const int targetW = std::max(64, int(std::lround(double(targetH) * double(keepA->width) / std::max(1, keepA->height))));
+            const BOOL useMetalFX = (targetH > keepA->height) &&
+                                    [self ensureMetalFXForInputW:keepA->width inH:keepA->height outW:targetW outH:targetH];
+            _metalFXActive = useMetalFX;
+
             FrameUniforms u{};
-            u.viewRect = viewRect;
-            u.srcRect = srcRect;
+            u.viewRect = useMetalFX ? simd_make_float4(-1.0f, -1.0f, 1.0f, 1.0f) : viewRect;
+            u.srcRect = useMetalFX ? simd_make_float4(0.0f, 0.0f, 1.0f, 1.0f) : srcRect;
             u.phase = pick.t;
             u.mode = interpolating ? 1.0f : 0.0f;
             u.hudMaskOn = hudOn ? 1.0f : 0.0f;
@@ -301,22 +376,93 @@ int64_t nowNs() {
             u.contrast = _contrast;
             u.saturation = _saturation;
             u.gamma = _gammaValue;
-            u.showHudOutline = _showHudOutline ? 1.0f : 0.0f;
+            // Draw HUD debug outline in final presentation pass so line thickness is crisp in 4K
+            u.showHudOutline = (!useMetalFX && _showHudOutline) ? 1.0f : 0.0f;
             u.isNv12 = isNv12 ? 1.0f : 0.0f;
-            u.sharpness = _sharpness;
+            // When MetalFX upscaling runs, feed clean un-ringed pixels into MetalFX and apply CAS after MetalFX!
+            u.sharpness = useMetalFX ? 0.0f : _sharpness;
             for (int i = 0; i < 4; ++i) u.hudBoxes[i] = hudBoxes[i];
 
-            [enc setRenderPipelineState:_pipeline];
-            [enc setVertexBytes:&u length:sizeof(u) atIndex:0];
-            [enc setFragmentBytes:&u length:sizeof(u) atIndex:0];
-            [enc setFragmentTexture:aY atIndex:0];
-            [enc setFragmentTexture:aCbCr atIndex:1];
-            [enc setFragmentTexture:bY atIndex:2];
-            [enc setFragmentTexture:bCbCr atIndex:3];
-            [enc setFragmentTexture:tf atIndex:4];
-            [enc setFragmentTexture:tk atIndex:5];
-            [enc setFragmentTexture:tm atIndex:6];
-            [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+            if (useMetalFX) {
+                // Pass 1: Render native-res motion-compensated frame into _fxInTex
+                MTLRenderPassDescriptor* fxRpd = [MTLRenderPassDescriptor renderPassDescriptor];
+                fxRpd.colorAttachments[0].texture = _fxInTex;
+                fxRpd.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+                fxRpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+
+                id<MTLRenderCommandEncoder> fxEnc = [cb renderCommandEncoderWithDescriptor:fxRpd];
+                [fxEnc setRenderPipelineState:_pipeline];
+                [fxEnc setVertexBytes:&u length:sizeof(u) atIndex:0];
+                [fxEnc setFragmentBytes:&u length:sizeof(u) atIndex:0];
+                [fxEnc setFragmentTexture:aY atIndex:0];
+                [fxEnc setFragmentTexture:aCbCr atIndex:1];
+                [fxEnc setFragmentTexture:bY atIndex:2];
+                [fxEnc setFragmentTexture:bCbCr atIndex:3];
+                [fxEnc setFragmentTexture:tf atIndex:4];
+                [fxEnc setFragmentTexture:tk atIndex:5];
+                [fxEnc setFragmentTexture:tm atIndex:6];
+                [fxEnc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+                [fxEnc endEncoding];
+
+                // Pass 2: Apple MetalFX hardware Spatial Super-Resolution (e.g. 1440p -> 4K 3840x2160)
+                _fxScaler.colorTexture = _fxInTex;
+                _fxScaler.inputContentWidth = NSUInteger(_fxInW);
+                _fxScaler.inputContentHeight = NSUInteger(_fxInH);
+                _fxScaler.outputTexture = _fxOutTex;
+                [_fxScaler encodeToCommandBuffer:cb];
+
+                // Pass 3: Present MetalFX 4K texture onto TV drawable with post-upscale CAS fine-detail polish
+                FrameUniforms uOut{};
+                uOut.viewRect = viewRect;
+                uOut.srcRect = srcRect;
+                uOut.phase = 0.0f;
+                uOut.mode = 0.0f;
+                uOut.hudMaskOn = 0.0f;
+                uOut.hudBoxCount = float(hudCount);
+                uOut.frameSize = simd_make_float2(float(_fxOutW), float(_fxOutH));
+                uOut.fieldGrid = simd_make_float2(1.0f, 1.0f);
+                uOut.blockSize = 16.0f;
+                uOut.errLow = u.errLow;
+                uOut.errHigh = u.errHigh;
+                uOut.hudFeatherPx = _hudFeatherPx;
+                uOut.brightness = 0.0f;
+                uOut.contrast = 1.0f;
+                uOut.saturation = 1.0f;
+                uOut.gamma = 1.0f;
+                uOut.showHudOutline = _showHudOutline ? 1.0f : 0.0f;
+                uOut.isNv12 = 0.0f;
+                uOut.sharpness = (_upscaleMode >= 2) ? 0.24f : 0.16f;
+                for (int i = 0; i < 4; ++i) uOut.hudBoxes[i] = hudBoxes[i];
+
+                id<MTLRenderCommandEncoder> outEnc = [cb renderCommandEncoderWithDescriptor:rpd];
+                [outEnc setRenderPipelineState:_pipeline];
+                [outEnc setVertexBytes:&uOut length:sizeof(uOut) atIndex:0];
+                [outEnc setFragmentBytes:&uOut length:sizeof(uOut) atIndex:0];
+                [outEnc setFragmentTexture:_fxOutTex atIndex:0];
+                [outEnc setFragmentTexture:_blackRg8 atIndex:1];
+                [outEnc setFragmentTexture:_fxOutTex atIndex:2];
+                [outEnc setFragmentTexture:_blackRg8 atIndex:3];
+                [outEnc setFragmentTexture:_zeroFlow atIndex:4];
+                [outEnc setFragmentTexture:_zeroFlow atIndex:5];
+                [outEnc setFragmentTexture:_blackR8 atIndex:6];
+                [outEnc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+                [outEnc endEncoding];
+            } else {
+                id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rpd];
+                [enc setRenderPipelineState:_pipeline];
+                [enc setVertexBytes:&u length:sizeof(u) atIndex:0];
+                [enc setFragmentBytes:&u length:sizeof(u) atIndex:0];
+                [enc setFragmentTexture:aY atIndex:0];
+                [enc setFragmentTexture:aCbCr atIndex:1];
+                [enc setFragmentTexture:bY atIndex:2];
+                [enc setFragmentTexture:bCbCr atIndex:3];
+                [enc setFragmentTexture:tf atIndex:4];
+                [enc setFragmentTexture:tk atIndex:5];
+                [enc setFragmentTexture:tm atIndex:6];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+                [enc endEncoding];
+            }
+            drewFrame = true;
 
             if (pick.aId != _lastPresentedRealId) {
                 _lastPresentedRealId = pick.aId;
@@ -325,7 +471,11 @@ int64_t nowNs() {
         }
     }
 
-    [enc endEncoding];
+    if (!drewFrame) {
+        _metalFXActive = NO;
+        id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rpd];
+        [enc endEncoding];
+    }
 
     // Keep zero-copy CVPixelBuffer IOSurfaces retained until the GPU finishes presenting this frame!
     if (keepA || keepB || keepFields) {

@@ -189,7 +189,8 @@ final class PushFPSViewModel: ObservableObject {
     }
 
     func updateScreenRefreshRate() {
-        let hz = Int(NSScreen.main?.maximumFramesPerSecond ?? 60)
+        let activeScreen = NSApp.keyWindow?.screen ?? NSApp.windows.first?.screen ?? NSScreen.main
+        let hz = Int(activeScreen?.maximumFramesPerSecond ?? 60)
         if hz != screenMaxHz { screenMaxHz = hz }
     }
 
@@ -1084,7 +1085,9 @@ struct PlayerScreen: View {
         return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Text("PushFPS").font(.system(size: 12, weight: .black)).foregroundColor(PushTheme.accent)
-                Text("\(s.width)×\(s.height) → \(vm.upscaleLabel)").font(.system(size: 12, weight: .semibold, design: .monospaced)).foregroundColor(PushTheme.text1)
+                Text("\(s.width)×\(s.height) → \(vm.upscaleLabel)\(s.metalFXActive ? " MetalFX" : "")")
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .foregroundColor(s.metalFXActive ? PushTheme.accent : PushTheme.text1)
                 if s.sourceKind == "xbox" {
                     Text(s.xboxHardwareDecode ? "VideoToolbox HW" : "SW")
                         .font(.system(size: 10, weight: .bold))

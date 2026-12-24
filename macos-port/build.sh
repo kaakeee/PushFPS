@@ -73,6 +73,7 @@ swiftc -O -parse-as-library -target arm64-apple-macos14.0 \
     -framework Cocoa \
     -framework SwiftUI \
     -framework Metal \
+    -framework MetalFX \
     -framework MetalKit \
     -framework QuartzCore \
     -framework VideoToolbox \

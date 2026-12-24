@@ -542,6 +542,8 @@ float parseFloat(const std::map<std::string, std::string>& m, const char* key, f
     snap.decodeErrors = xst.decodeErrors;
     snap.autoPassthrough = est.autoPassthrough ? YES : NO;
     snap.metalGpuActive = est.metalGpuActive ? YES : NO;
+    PushFPSMetalView* view = _metalView;
+    snap.metalFXActive = (view && view.metalFXActive) ? YES : NO;
     snap.noVideoWarning = xst.noVideoWarning ? YES : NO;
     static const int kOutH[3] = {1080, 1440, 2160};
     snap.outputHeight = kOutH[std::clamp(_upscaleMode, 0, 2)];

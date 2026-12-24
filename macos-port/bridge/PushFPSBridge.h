@@ -42,6 +42,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) uint64_t decodeErrors;
 @property (nonatomic, assign) BOOL autoPassthrough;
 @property (nonatomic, assign) BOOL metalGpuActive;
+@property (nonatomic, assign) BOOL metalFXActive;
 @property (nonatomic, assign) BOOL noVideoWarning;
 @property (nonatomic, assign) int outputWidth;
 @property (nonatomic, assign) int outputHeight;
