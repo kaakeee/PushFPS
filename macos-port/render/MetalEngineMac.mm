@@ -924,9 +924,10 @@ MetalPick MetalEngineMac::pick(int64_t displayNs) {
         // Delay slews ultra-smoothly (+-0.12 ms/VSync max) so sampleTime advances at exact 1.000x speed!
         const double frameMs = std::clamp(impl_->contentIntervalNs / 1e6, 15.0, 35.0);
         const double excessBurstMs = std::max(0.0, impl_->burstGapPeakMs - frameMs);
-        const double maxMarginMs = impl_->settings.lowLatency ? 18.0 : 105.0;
+        const double minMarginMs = impl_->settings.lowLatency ? 6.0 : 10.0;
+        const double maxMarginMs = impl_->settings.lowLatency ? 14.0 : 105.0;
         const double observedJitterMs = std::max(impl_->wifiJitterPeakMs, excessBurstMs);
-        const double jitterMarginMs = std::clamp(observedJitterMs + impl_->estimateMsAvg + 6.0, 10.0, maxMarginMs);
+        const double jitterMarginMs = std::clamp(observedJitterMs + impl_->estimateMsAvg + (impl_->settings.lowLatency ? 3.5 : 6.0), minMarginMs, maxMarginMs);
         const double targetDelayNs = frameMs * 1e6 + jitterMarginMs * 1e6;
         if (impl_->delayNs <= 0.0) {
             impl_->delayNs = targetDelayNs;

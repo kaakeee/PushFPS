@@ -20,7 +20,7 @@ struct MetalEngineSettings {
     double targetFps = 60.0;     // 0 = match display, 60 = 2x, 120 = 4x
     bool removeDuplicates = true;
     bool pacingRepair = false;
-    bool lowLatency = false;     // true = force 1-frame buffer; false = auto-absorb macOS Wi-Fi AWDL bursts
+    bool lowLatency = true;      // true = tight minimum buffer; false = auto-absorb macOS Wi-Fi AWDL bursts
     bool hudLock = true;
     int quality = 1;             // 0 = Fast (32px blocks, L2 refine), 1 = Fine (16px blocks, L1 refine)
 };

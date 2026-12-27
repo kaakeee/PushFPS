@@ -184,7 +184,7 @@ bool setAwdlInterfaceUpNonInteractive(bool up) {
         _showHudOutline = NO;
         _removeDuplicates = YES;
         _pacingRepair = NO;
-        _lowLatency = NO;
+        _lowLatency = YES;
         _autoSuppressAwdl = YES;
         _awdlAuthorized = checkAwdlSudoAuthorized();
         _awdlSuppressedByUs = false;
@@ -233,7 +233,7 @@ bool setAwdlInterfaceUpNonInteractive(bool up) {
     _hudBoxesEnabled = parseBool(ini, "hudBoxesEnabled", true);
     _removeDuplicates = parseBool(ini, "removeDuplicates", true);
     _pacingRepair = parseBool(ini, "pacingRepair", false);
-    _lowLatency = parseBool(ini, "lowLatency", false);
+    _lowLatency = parseBool(ini, "lowLatency", true);
     _autoSuppressAwdl = parseBool(ini, "autoSuppressAwdl", true);
     _quality = std::clamp(parseInt(ini, "quality", 1), 0, 1);
     _showStats = parseBool(ini, "showStats", true);
@@ -323,14 +323,11 @@ bool setAwdlInterfaceUpNonInteractive(bool up) {
 - (void)setLowLatency:(BOOL)v {
     if (v == _lowLatency) return;
     if (v) {
-        _savedQuality = _quality;
         _savedPacing = _pacingRepair;
         _lowLatency = YES;
-        _quality = 0;
         _pacingRepair = NO;
     } else {
         _lowLatency = NO;
-        _quality = _savedQuality;
         _pacingRepair = _savedPacing;
     }
     [self syncEngine];
@@ -348,7 +345,6 @@ bool setAwdlInterfaceUpNonInteractive(bool up) {
 }
 - (void)setQuality:(int)q {
     _quality = std::clamp(q, 0, 1);
-    if (_quality != 0) _lowLatency = NO;
     [self syncEngine];
     [self saveConfig];
 }
