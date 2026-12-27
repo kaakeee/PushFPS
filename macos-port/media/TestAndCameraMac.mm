@@ -115,30 +115,194 @@ veyra::portable::Bgra renderTestFrame(int w, int h, double sec) {
 @property (nonatomic, assign) pushfps_mac::MetalEngineMac* engine;
 @end
 
-@implementation PushFPSCameraDelegate
+@implementation PushFPSCameraDelegate {
+    uint64_t _frameCount;
+    std::chrono::steady_clock::time_point _lastLog;
+}
+
 - (void)captureOutput:(AVCaptureOutput*)output didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer fromConnection:(AVCaptureConnection*)connection {
     (void)output; (void)connection;
     if (!self.engine) return;
     CVImageBufferRef img = CMSampleBufferGetImageBuffer(sampleBuffer);
     if (!img) return;
-    CVPixelBufferLockBaseAddress(img, kCVPixelBufferLock_ReadOnly);
+
+    const int64_t arrivalNs = pushfps_mac::nowNs();
+    const CMTime pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer);
+    int64_t ptsNs = 0;
+    if (CMTIME_IS_NUMERIC(pts) && pts.timescale > 0) {
+        ptsNs = int64_t(double(pts.value) * (1e9 / double(pts.timescale)));
+    }
+
+    const OSType fmt = CVPixelBufferGetPixelFormatType(img);
     const int w = int(CVPixelBufferGetWidth(img));
     const int h = int(CVPixelBufferGetHeight(img));
-    const OSType fmt = CVPixelBufferGetPixelFormatType(img);
-    veyra::portable::Bgra out(w, h);
-    if (fmt == kCVPixelFormatType_32BGRA) {
+
+    // Zero-copy fast path: UVC NV12 (420v / 420f) IOSurface directly into Apple M4 Metal + MetalFX 4K!
+    if (fmt == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
+        fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) {
+        self.engine->pushNv12(img, arrivalNs, ptsNs);
+    } else if (fmt == kCVPixelFormatType_32BGRA) {
+        CVPixelBufferLockBaseAddress(img, kCVPixelBufferLock_ReadOnly);
+        veyra::portable::Bgra out(w, h);
         const uint8_t* src = reinterpret_cast<const uint8_t*>(CVPixelBufferGetBaseAddress(img));
         const size_t stride = CVPixelBufferGetBytesPerRow(img);
         for (int y = 0; y < h; ++y) {
             std::memcpy(out.pixel(0, y), src + size_t(y) * stride, size_t(w) * 4);
         }
+        CVPixelBufferUnlockBaseAddress(img, kCVPixelBufferLock_ReadOnly);
+        self.engine->pushBgra(out, arrivalNs);
     }
-    CVPixelBufferUnlockBaseAddress(img, kCVPixelBufferLock_ReadOnly);
-    self.engine->pushBgra(out, pushfps_mac::nowNs());
+
+    ++_frameCount;
+    const auto now = std::chrono::steady_clock::now();
+    if (_frameCount == 1 || _frameCount == 60 || (now - _lastLog >= std::chrono::seconds(5))) {
+        _lastLog = now;
+        const auto es = self.engine->stats();
+        veyra::log::info("hdmi-stats", "res=" + std::to_string(w) + "x" + std::to_string(h) +
+                         " frames=" + std::to_string(_frameCount) +
+                         " nv12=" + std::string((fmt == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange || fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) ? "1" : "0") +
+                         " metal=" + std::string(es.metalGpuActive ? "1" : "0") +
+                         " pass=" + std::string(es.autoPassthrough ? "1" : "0") +
+                         " sigHz=" + std::to_string(es.transportFps).substr(0, 4) +
+                         " gameFps=" + std::to_string(es.contentFps).substr(0, 4) +
+                         " outFps=" + std::to_string(es.outputFps).substr(0, 4) +
+                         " drawHz=" + std::to_string(es.displayHz).substr(0, 4) +
+                         " estMs=" + std::to_string(es.estimateMs).substr(0, 4) +
+                         " latMs=" + std::to_string(es.latencyMs).substr(0, 4));
+    }
 }
 @end
 
 namespace pushfps_mac {
+namespace {
+
+bool looksLikeExternalCaptureCard(AVCaptureDevice* dev) {
+    if (!dev) return false;
+    NSString* model = dev.modelID ?: @"";
+    NSString* name = dev.localizedName ?: @"";
+    // Continuity iPhone camera reports external on macOS 14+, exclude iPhone/iPad from HDMI capture priority
+    if ([model rangeOfString:@"iPhone" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+        [model rangeOfString:@"iPad" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+        return false;
+    }
+    if (@available(macOS 14.0, *)) {
+        if ([dev.deviceType isEqualToString:AVCaptureDeviceTypeExternal]) return true;
+    }
+    NSArray<NSString*>* keywords = @[@"USB", @"HDMI", @"Capture", @"Elgato", @"AVerMedia", @"Cam Link", @"ShadowCast", @"UGREEN", @"Video", @"EVGA", @"Ezcap"];
+    for (NSString* kw in keywords) {
+        if ([name rangeOfString:kw options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [model rangeOfString:kw options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            return true;
+        }
+    }
+    return false;
+}
+
+AVCaptureDevice* findMatchingHdmiAudioDevice(AVCaptureDevice* videoDev) {
+    NSMutableArray<AVCaptureDeviceType>* types = [NSMutableArray arrayWithObject:AVCaptureDeviceTypeMicrophone];
+    if (@available(macOS 14.0, *)) {
+        [types addObject:AVCaptureDeviceTypeExternal];
+    }
+    AVCaptureDeviceDiscoverySession* ads = [AVCaptureDeviceDiscoverySession
+        discoverySessionWithDeviceTypes:types mediaType:AVMediaTypeAudio position:AVCaptureDevicePositionUnspecified];
+
+    NSString* vName = videoDev ? (videoDev.localizedName ?: @"") : @"";
+    AVCaptureDevice* best = nil;
+    int bestScore = 0;
+
+    for (AVCaptureDevice* a in ads.devices) {
+        NSString* uid = a.uniqueID ?: @"";
+        NSString* name = a.localizedName ?: @"";
+        NSString* mfg = a.manufacturer ?: @"";
+        // Never select built-in laptop mic, iPhone mic, or virtual meeting loopbacks!
+        if ([uid rangeOfString:@"BuiltIn" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [mfg rangeOfString:@"Apple" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [mfg rangeOfString:@"Microsoft" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [name rangeOfString:@"Teams" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            continue;
+        }
+        int score = 0;
+        if ([uid rangeOfString:@"AppleUSBAudioEngine" options:NSCaseInsensitiveSearch].location != NSNotFound) score += 20;
+        if ([mfg rangeOfString:@"MACROSILICON" options:NSCaseInsensitiveSearch].location != NSNotFound) score += 30;
+        if ([name rangeOfString:@"USB" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [name rangeOfString:@"HDMI" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [name rangeOfString:@"Digital Audio" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [name rangeOfString:@"Elgato" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [name rangeOfString:@"AVerMedia" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [name rangeOfString:@"Capture" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            score += 25;
+        }
+        if (vName.length > 0 && [uid rangeOfString:vName options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            score += 25;
+        }
+        if (score > bestScore) {
+            bestScore = score;
+            best = a;
+        }
+    }
+    return best;
+}
+
+void selectOptimal60FpsNv12Format(AVCaptureDevice* dev) {
+    AVCaptureDeviceFormat* bestFmt = nil;
+    AVFrameRateRange* bestRange = nil;
+    double bestScore = -1.0;
+
+    for (AVCaptureDeviceFormat* f in dev.formats) {
+        CMFormatDescriptionRef desc = f.formatDescription;
+        const CMVideoDimensions dim = CMVideoFormatDescriptionGetDimensions(desc);
+        if (dim.width < 640 || dim.height < 480 || dim.width > 3840 || dim.height > 2160) continue;
+        // Prefer standard 16:9 console resolutions (1920x1080, 2560x1440, 3840x2160, 1280x720)
+        const double aspect = double(dim.width) / double(std::max(1, dim.height));
+        const bool is16by9 = std::fabs(aspect - (16.0 / 9.0)) < 0.05;
+
+        const FourCharCode sub = CMFormatDescriptionGetMediaSubType(desc);
+        const bool isNv12 = (sub == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
+                             sub == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange);
+
+        for (AVFrameRateRange* r in f.videoSupportedFrameRateRanges) {
+            const double maxFps = std::min(120.0, r.maxFrameRate);
+            if (maxFps < 29.0) continue;
+            double score = 0.0;
+            if (maxFps >= 59.0) score += 100000.0;
+            if (is16by9) score += 40000.0;
+            if (isNv12) score += 20000.0;
+            // Prefer 1080p / 1440p / 4K
+            score += double(dim.height) * 10.0 + maxFps;
+            if (score > bestScore) {
+                bestScore = score;
+                bestFmt = f;
+                bestRange = r;
+            }
+        }
+    }
+
+    if (bestFmt && bestRange) {
+        NSError* lockErr = nil;
+        if ([dev lockForConfiguration:&lockErr]) {
+            dev.activeFormat = bestFmt;
+            const CMTime targetDur = (bestRange.maxFrameRate >= 59.0 && bestRange.minFrameRate <= 60.5)
+                ? bestRange.minFrameDuration
+                : bestRange.minFrameDuration;
+            dev.activeVideoMinFrameDuration = targetDur;
+            dev.activeVideoMaxFrameDuration = targetDur;
+            [dev unlockForConfiguration];
+
+            const CMVideoDimensions d = CMVideoFormatDescriptionGetDimensions(bestFmt.formatDescription);
+            const FourCharCode sub = CMFormatDescriptionGetMediaSubType(bestFmt.formatDescription);
+            char fcc[5] = {
+                char((sub >> 24) & 0xFF), char((sub >> 16) & 0xFF),
+                char((sub >> 8) & 0xFF), char(sub & 0xFF), 0
+            };
+            veyra::log::info("hdmi-capture", std::string("Configured ") +
+                             (dev.localizedName ? dev.localizedName.UTF8String : "Capture Card") +
+                             " -> " + std::to_string(d.width) + "x" + std::to_string(d.height) +
+                             " fourcc=" + fcc + " @ " + std::to_string(int(std::lround(bestRange.maxFrameRate))) + " Hz");
+        }
+    }
+}
+
+} // namespace
 
 struct LocalSourcesMac::Impl {
     std::shared_ptr<MetalEngineMac> engine;
@@ -149,6 +313,9 @@ struct LocalSourcesMac::Impl {
     std::thread testThread;
     AVCaptureSession* captureSession = nil;
     PushFPSCameraDelegate* cameraDelegate = nil;
+    AVCaptureAudioPreviewOutput* audioPreview = nil;
+    bool audioEnabled = true;
+    float audioVolume = 1.0f;
 };
 
 LocalSourcesMac::LocalSourcesMac(std::shared_ptr<MetalEngineMac> engine)
@@ -171,9 +338,14 @@ std::vector<CaptureDeviceInfo> LocalSourcesMac::listCaptureDevices() const {
             CaptureDeviceInfo info;
             info.uniqueId = dev.uniqueID ? dev.uniqueID.UTF8String : "";
             info.name = dev.localizedName ? dev.localizedName.UTF8String : "Capture Device";
+            info.isExternalCapture = looksLikeExternalCaptureCard(dev);
             out.push_back(std::move(info));
         }
     }
+    // Sort external HDMI capture cards FIRST so USB Video / Elgato / AVerMedia is auto-selected over built-in webcam!
+    std::stable_sort(out.begin(), out.end(), [](const CaptureDeviceInfo& a, const CaptureDeviceInfo& b) {
+        return a.isExternalCapture > b.isExternalCapture;
+    });
     return out;
 }
 
@@ -211,36 +383,126 @@ bool LocalSourcesMac::startCamera(const std::string& uniqueId) {
     stop();
     impl_->engine->reset();
     @autoreleasepool {
+        const AVAuthorizationStatus vAuth = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
+        if (vAuth == AVAuthorizationStatusDenied || vAuth == AVAuthorizationStatusRestricted) {
+            veyra::log::warn("hdmi-capture", "macOS Camera permission denied for PushFPS");
+            return false;
+        }
+        if (vAuth == AVAuthorizationStatusNotDetermined) {
+            veyra::log::info("hdmi-capture", "Requesting macOS Camera permission for HDMI capture card...");
+            const std::string uidCopy = uniqueId;
+            [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo completionHandler:^(BOOL granted) {
+                if (granted) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        this->startCamera(uidCopy);
+                    });
+                } else {
+                    veyra::log::warn("hdmi-capture", "User declined macOS Camera permission");
+                }
+            }];
+            return true;
+        }
+
         AVCaptureDevice* dev = [AVCaptureDevice deviceWithUniqueID:[NSString stringWithUTF8String:uniqueId.c_str()]];
-        if (!dev) return false;
-        NSError* err = nil;
-        AVCaptureDeviceInput* input = [AVCaptureDeviceInput deviceInputWithDevice:dev error:&err];
-        if (!input || err) return false;
+        if (!dev) {
+            veyra::log::warn("hdmi-capture", "Capture device not found: " + uniqueId);
+            return false;
+        }
 
         AVCaptureSession* session = [[AVCaptureSession alloc] init];
-        if (![session canAddInput:input]) return false;
+        [session beginConfiguration];
+
+        NSError* err = nil;
+        AVCaptureDeviceInput* input = [AVCaptureDeviceInput deviceInputWithDevice:dev error:&err];
+        if (!input || err || ![session canAddInput:input]) {
+            [session commitConfiguration];
+            veyra::log::error("hdmi-capture", std::string("Failed to add video input: ") +
+                              (err ? err.localizedDescription.UTF8String : "canAddInput=NO"));
+            return false;
+        }
         [session addInput:input];
+
+        // Lock 1080p60 / 1440p60 NV12 (420v) format AFTER adding input so AVCaptureSession preset never overrides it!
+        selectOptimal60FpsNv12Format(dev);
 
         AVCaptureVideoDataOutput* output = [[AVCaptureVideoDataOutput alloc] init];
         output.alwaysDiscardsLateVideoFrames = YES;
-        output.videoSettings = @{(__bridge NSString*)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA)};
+        output.videoSettings = @{
+            (__bridge NSString*)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
+            (__bridge NSString*)kCVPixelBufferMetalCompatibilityKey: @YES,
+        };
 
         PushFPSCameraDelegate* del = [[PushFPSCameraDelegate alloc] init];
         del.engine = impl_->engine.get();
-        dispatch_queue_t q = dispatch_queue_create("io.github.dosukasol.pushfps.capture", DISPATCH_QUEUE_SERIAL);
+        dispatch_queue_t q = dispatch_queue_create("io.github.dosukasol.pushfps.capture",
+                                                   dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
         [output setSampleBufferDelegate:del queue:q];
-        if (![session canAddOutput:output]) return false;
+        if (![session canAddOutput:output]) {
+            [session commitConfiguration];
+            return false;
+        }
         [session addOutput:output];
 
-        impl_->captureSession = session;
-        impl_->cameraDelegate = del;
-        impl_->isRunning = true;
+        // Attach matching USB/HDMI Digital Audio input -> default output (e.g. SAMSUNG 4K HDMI TV) when authorized
+        AVCaptureAudioPreviewOutput* previewOut = nil;
+        if (AVCaptureDevice* audioDev = findMatchingHdmiAudioDevice(dev)) {
+            const AVAuthorizationStatus aAuth = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+            if (aAuth == AVAuthorizationStatusAuthorized) {
+                NSError* aErr = nil;
+                AVCaptureDeviceInput* aIn = [AVCaptureDeviceInput deviceInputWithDevice:audioDev error:&aErr];
+                if (aIn && !aErr && [session canAddInput:aIn]) {
+                    [session addInput:aIn];
+                    previewOut = [[AVCaptureAudioPreviewOutput alloc] init];
+                    previewOut.volume = impl_->audioEnabled ? impl_->audioVolume : 0.0f;
+                    if ([session canAddOutput:previewOut]) {
+                        [session addOutput:previewOut];
+                        veyra::log::info("hdmi-audio", std::string("Routing HDMI audio from ") +
+                                         (audioDev.localizedName ? audioDev.localizedName.UTF8String : "USB Audio") +
+                                         " to system output");
+                    }
+                }
+            } else if (aAuth == AVAuthorizationStatusNotDetermined) {
+                const std::string uidCopy = uniqueId;
+                [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted) {
+                    if (granted && this->running() && this->activeKind() == "camera") {
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            this->startCamera(uidCopy);
+                        });
+                    }
+                }];
+            }
+        }
+
+        [session commitConfiguration];
+
         {
             std::lock_guard lock(impl_->mutex);
+            impl_->captureSession = session;
+            impl_->cameraDelegate = del;
+            impl_->audioPreview = previewOut;
             impl_->kind = "camera";
         }
+        impl_->isRunning = true;
         [session startRunning];
+        veyra::log::info("hdmi-capture", std::string("HDMI capture active on ") +
+                         (dev.localizedName ? dev.localizedName.UTF8String : uniqueId));
         return true;
+    }
+}
+
+void LocalSourcesMac::setAudioEnabled(bool enabled) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->audioEnabled = enabled;
+    if (impl_->audioPreview) {
+        impl_->audioPreview.volume = enabled ? impl_->audioVolume : 0.0f;
+    }
+}
+
+void LocalSourcesMac::setAudioVolume(float volume) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->audioVolume = std::clamp(volume, 0.0f, 1.0f);
+    if (impl_->audioPreview) {
+        impl_->audioPreview.volume = impl_->audioEnabled ? impl_->audioVolume : 0.0f;
     }
 }
 
@@ -248,15 +510,20 @@ void LocalSourcesMac::stop() {
     impl_->stopFlag = true;
     if (impl_->testThread.joinable()) impl_->testThread.join();
     @autoreleasepool {
-        if (impl_->captureSession) {
-            [impl_->captureSession stopRunning];
+        AVCaptureSession* sess = nil;
+        {
+            std::lock_guard lock(impl_->mutex);
+            sess = impl_->captureSession;
             impl_->captureSession = nil;
+            impl_->cameraDelegate = nil;
+            impl_->audioPreview = nil;
+            impl_->kind.clear();
         }
-        impl_->cameraDelegate = nil;
+        if (sess) {
+            [sess stopRunning];
+        }
     }
     impl_->isRunning = false;
-    std::lock_guard lock(impl_->mutex);
-    impl_->kind.clear();
 }
 
 bool LocalSourcesMac::running() const { return impl_->isRunning.load(); }

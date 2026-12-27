@@ -12,10 +12,12 @@ namespace pushfps_mac {
 struct CaptureDeviceInfo {
     std::string uniqueId;
     std::string name;
+    bool isExternalCapture = false;
 };
 
 // Built-in 30 FPS-in-60 Hz test pattern (with GTA VI-style static corner HUD elements to test
-// 30->120 FPS interpolation + HUD protection without a console) plus AVFoundation capture card support.
+// 30->120 FPS interpolation + HUD protection without a console) plus zero-copy NV12 AVFoundation
+// HDMI capture card + USB Digital Audio passthrough support.
 class LocalSourcesMac {
 public:
     explicit LocalSourcesMac(std::shared_ptr<MetalEngineMac> engine);
@@ -26,6 +28,8 @@ public:
     std::vector<CaptureDeviceInfo> listCaptureDevices() const;
     bool startTestPattern(bool uneven = false);
     bool startCamera(const std::string& uniqueId);
+    void setAudioEnabled(bool enabled);
+    void setAudioVolume(float volume);
     void stop();
     bool running() const;
     std::string activeKind() const;  // "", "test", "camera"

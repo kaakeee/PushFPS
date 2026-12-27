@@ -126,9 +126,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>4.8.0</string>
+    <string>4.9.0</string>
     <key>CFBundleVersion</key>
-    <string>4.8.0-macos-metal</string>
+    <string>4.9.0-macos-metal</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>

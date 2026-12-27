@@ -167,6 +167,16 @@ final class PushFPSViewModel: ObservableObject {
         refreshCaptureDevices()
         updateScreenRefreshRate()
 
+        if ProcessInfo.processInfo.environment["PUSHFPS_AUTO_HDMI"] == "1" {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                guard let self, !self.snapshot.running else { return }
+                if let ext = self.captureDevices.first(where: { $0.isExternalCapture }) ?? self.captureDevices.first {
+                    self.selectedCaptureId = ext.uniqueId
+                    self.startSelectedCapture()
+                }
+            }
+        }
+
         if snapshot.xboxSignedIn {
             refreshConsoles()
         }
@@ -447,7 +457,11 @@ final class PushFPSViewModel: ObservableObject {
 
     func refreshCaptureDevices() {
         captureDevices = bridge.listCaptureDevices()
-        if selectedCaptureId.isEmpty, let first = captureDevices.first {
+        if let ext = captureDevices.first(where: { $0.isExternalCapture }) {
+            if selectedCaptureId.isEmpty || !captureDevices.contains(where: { $0.uniqueId == selectedCaptureId && $0.isExternalCapture }) {
+                selectedCaptureId = ext.uniqueId
+            }
+        } else if selectedCaptureId.isEmpty, let first = captureDevices.first {
             selectedCaptureId = first.uniqueId
         }
     }
@@ -546,11 +560,16 @@ struct HomeScreen: View {
                     bannerBox(text: vm.bannerInfo, color: PushTheme.accent) { vm.bannerInfo = "" }
                 }
 
+                if vm.captureDevices.contains(where: { $0.isExternalCapture }) {
+                    localSourcesCard
+                }
                 xboxCard
                 controllerCard
                 gtaProfileCard
                 audioAndDisplayCard
-                localSourcesCard
+                if !vm.captureDevices.contains(where: { $0.isExternalCapture }) {
+                    localSourcesCard
+                }
                 footerView
             }
             .padding(24)
@@ -970,20 +989,49 @@ struct HomeScreen: View {
     // MARK: Card 5 - Test & Capture Card
 
     private var localSourcesCard: some View {
-        SectionCard(title: "Prueba instantánea y Capturadora HDMI", subtitle: "Probá el motor Metal 30 → 120 FPS ahora mismo sin encender la consola, o usá una capturadora USB") {
-            HStack(spacing: 12) {
-                Button("Probar 30 → 120 FPS (escena GTA VI)") { vm.startTestPattern() }
-                    .buttonStyle(SecondaryButtonStyle())
-                Spacer()
-                if !vm.captureDevices.isEmpty {
-                    Picker("", selection: $vm.selectedCaptureId) {
-                        ForEach(vm.captureDevices, id: \.uniqueId) { d in
-                            Text(d.name).tag(d.uniqueId)
+        let hasExternal = vm.captureDevices.contains(where: { $0.isExternalCapture })
+        return SectionCard(
+            title: hasExternal ? "Capturadora HDMI Directa (USB · Zero-Copy MetalFX 4K)" : "Prueba instantánea y Capturadora HDMI",
+            subtitle: hasExternal
+                ? "Capturadora HDMI detectada · Señal directa 1080p60 NV12 + Audio Digital USB hacia tu TV 4K sin compresión de red"
+                : "Probá el motor Metal 30 → 120 FPS ahora mismo sin encender la consola, o conectá una capturadora USB"
+        ) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    if !vm.captureDevices.isEmpty {
+                        Circle()
+                            .fill(hasExternal ? PushTheme.accent : PushTheme.text3)
+                            .frame(width: 9, height: 9)
+                        Picker("", selection: $vm.selectedCaptureId) {
+                            ForEach(vm.captureDevices, id: \.uniqueId) { d in
+                                Text(d.isExternalCapture ? "HDMI: \(d.name)" : d.name).tag(d.uniqueId)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(minWidth: 210, maxWidth: 260)
+
+                        Button("Actualizar") { vm.refreshCaptureDevices() }
+                            .buttonStyle(SecondaryButtonStyle())
+
+                        Spacer()
+
+                        if hasExternal {
+                            Button("Conectar Capturadora HDMI") { vm.startSelectedCapture() }
+                                .buttonStyle(PrimaryButtonStyle())
+                        } else {
+                            Button("Conectar HDMI") { vm.startSelectedCapture() }
+                                .buttonStyle(SecondaryButtonStyle())
                         }
                     }
-                    .labelsHidden().frame(width: 200)
-                    Button("Conectar HDMI") { vm.startSelectedCapture() }
+                }
+                HStack {
+                    Button("Probar escena 30 → 60/120 FPS (GTA VI Test)") { vm.startTestPattern() }
                         .buttonStyle(SecondaryButtonStyle())
+                    Spacer()
+                    if hasExternal {
+                        Text("Tip: conectá el mando inalámbrico directo a la Xbox para 0 ms de lag.")
+                            .font(.system(size: 11.5)).foregroundColor(PushTheme.text3)
+                    }
                 }
             }
         }
@@ -991,7 +1039,7 @@ struct HomeScreen: View {
 
     private var footerView: some View {
         HStack {
-            Text("PushFPS v4.8.0 · Puerto nativo macOS (Apple Silicon Metal + MetalFX 4K + VideoToolbox + libdatachannel) · GPL-3.0")
+            Text("PushFPS v4.9.0 · Puerto nativo macOS (Apple Silicon Metal + MetalFX 4K + Deband + VideoToolbox) · GPL-3.0")
                 .font(.system(size: 11)).foregroundColor(PushTheme.text3)
             Spacer()
             Text(vm.bridge.isPortableMode ? "Modo portable" : "Modo estándar")

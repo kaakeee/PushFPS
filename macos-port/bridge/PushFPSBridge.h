@@ -17,6 +17,7 @@ NS_ASSUME_NONNULL_BEGIN
 @interface PushFPSCaptureDevice : NSObject
 @property (nonatomic, copy) NSString* uniqueId;
 @property (nonatomic, copy) NSString* name;
+@property (nonatomic, assign) BOOL isExternalCapture;
 @end
 
 @interface PushFPSSnapshot : NSObject

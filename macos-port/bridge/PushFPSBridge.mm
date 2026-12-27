@@ -216,6 +216,8 @@ bool setAwdlInterfaceUpNonInteractive(bool up) {
         _xbox->setGamepadEnabled(_gamepadEnabled);
         _xbox->setAudioEnabled(_audioEnabled);
         _xbox->setAudioVolume(_audioVolume);
+        _local->setAudioEnabled(_audioEnabled);
+        _local->setAudioVolume(_audioVolume);
     }
     return self;
 }
@@ -359,11 +361,13 @@ bool setAwdlInterfaceUpNonInteractive(bool up) {
 - (void)setAudioEnabled:(BOOL)v {
     _audioEnabled = v;
     if (_xbox) _xbox->setAudioEnabled(v);
+    if (_local) _local->setAudioEnabled(v);
     [self saveConfig];
 }
 - (void)setAudioVolume:(float)v {
     _audioVolume = std::clamp(v, 0.0f, 1.0f);
     if (_xbox) _xbox->setAudioVolume(_audioVolume);
+    if (_local) _local->setAudioVolume(_audioVolume);
     [self saveConfig];
 }
 - (void)setAudioTrimMs:(int)ms {
@@ -636,6 +640,7 @@ bool setAwdlInterfaceUpNonInteractive(bool up) {
         PushFPSCaptureDevice* item = [[PushFPSCaptureDevice alloc] init];
         item.uniqueId = [NSString stringWithUTF8String:d.uniqueId.c_str()];
         item.name = [NSString stringWithUTF8String:d.name.c_str()];
+        item.isExternalCapture = d.isExternalCapture ? YES : NO;
         [arr addObject:item];
     }
     return arr;

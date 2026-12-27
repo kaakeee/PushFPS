@@ -33,7 +33,7 @@ struct FrameUniforms {
     float showHudOutline;
     float isNv12;
     float sharpness;
-    float pad2;
+    float deband;
     simd_float4 hudBoxes[4];
 };
 
@@ -380,8 +380,9 @@ int64_t nowNs() {
             // Draw HUD debug outline in final presentation pass so line thickness is crisp in 4K
             u.showHudOutline = (!useMetalFX && _showHudOutline) ? 1.0f : 0.0f;
             u.isNv12 = isNv12 ? 1.0f : 0.0f;
-            // When MetalFX upscaling runs, feed clean un-ringed pixels into MetalFX and apply CAS after MetalFX!
+            // When MetalFX upscaling runs, feed clean un-ringed pixels into MetalFX and apply CAS + v4.9 Deband after MetalFX!
             u.sharpness = useMetalFX ? 0.0f : _sharpness;
+            u.deband = useMetalFX ? 0.0f : 2.0f;
             for (int i = 0; i < 4; ++i) u.hudBoxes[i] = hudBoxes[i];
 
             if (useMetalFX) {
@@ -433,6 +434,7 @@ int64_t nowNs() {
                 uOut.showHudOutline = _showHudOutline ? 1.0f : 0.0f;
                 uOut.isNv12 = 0.0f;
                 uOut.sharpness = (_upscaleMode >= 2) ? 0.24f : 0.16f;
+                uOut.deband = 2.0f;
                 for (int i = 0; i < 4; ++i) uOut.hudBoxes[i] = hudBoxes[i];
 
                 id<MTLRenderCommandEncoder> outEnc = [cb renderCommandEncoderWithDescriptor:rpd];

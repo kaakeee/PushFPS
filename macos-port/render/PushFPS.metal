@@ -30,11 +30,19 @@ struct FrameUniforms {
     float saturation;       // 0..2 (neutral 1)
     float gamma;            // 0.5..2 (neutral 1)
     float showHudOutline;   // 1 = draw subtle PushFPS neon outline around HUD boxes
-    float isNv12;           // 1 = zero-copy VideoToolbox NV12 BT.709, 0 = BGRA8Unorm
+    float isNv12;           // 1 = zero-copy VideoToolbox/UVC NV12 BT.709, 0 = BGRA8Unorm
     float sharpness;        // 0..0.5 Contrast-Adaptive Sharpening strength
-    float pad2;
+    float deband;           // PushFPS v4.9.0 band smoothing: 0 = off, 1 = light, 2 = medium
     float4 hudBoxes[4];     // Each box: (left, top, right, bottom) normalized 0..1
 };
+
+// PushFPS v4.9.0 deterministic pixel hash (PushDeband.hlsli) — removes MJPEG/8-bit sky & shadow banding on 4K TVs
+static inline float pushDebandHash(float2 p) {
+    uint2 q = uint2(int2(p));
+    uint h = q.x * 0x8da6b343u ^ q.y * 0xd8163841u;
+    h ^= h >> 15; h *= 0x2c1b3c6du; h ^= h >> 12; h *= 0x297a2d39u; h ^= h >> 15;
+    return float(h & 0xFFFFFFu) / 16777216.0;
+}
 
 vertex VertexOut pushfps_vertex(uint vid [[vertex_id]],
                                 constant FrameUniforms& u [[buffer(0)]]) {
@@ -184,6 +192,33 @@ fragment float4 pushfps_fragment(VertexOut in [[stage_in]],
             c = mix(c, held, hudProtect);
         }
         color = c;
+    }
+
+    // PushFPS v4.9.0 Band Smoothing (8-direction flat-ramp check + 8-bit anti-banding dither)
+    if (u.deband > 0.5 && u.mode < 0.5 && !isNv12) {
+        const float bandStep = (u.deband > 1.5) ? (2.5 / 255.0) : (1.5 / 255.0);
+        const float radius = (u.deband > 1.5) ? 12.0 : 8.0;
+        const float3 limit = float3(bandStep);
+        const float2 px = in.position.xy;
+        const float angle = pushDebandHash(px) * 6.2831853;
+        const float reach = radius * (0.5 + 0.5 * pushDebandHash(px + float2(17.0, 29.0)));
+        float3 sum = float3(0.0);
+        bool isFlat = true;
+        for (int i = 0; i < 4; ++i) {
+            const float a = angle + 0.7853982 * float(i);
+            const float2 toward = reach * float2(cos(a), sin(a)) * invSize;
+            const float3 s1 = texA_Y.sample(linearClamp, uv + toward).rgb;
+            const float3 s2 = texA_Y.sample(linearClamp, uv - toward).rgb;
+            isFlat = isFlat && all(abs(s1 - color) <= limit) && all(abs(s2 - color) <= limit);
+            sum += s1 + s2;
+        }
+        if (isFlat) {
+            color = sum * 0.125;
+        }
+        color = clamp(color + (pushDebandHash(px + float2(41.0, 7.0)) - 0.5) / 255.0, 0.0, 1.0);
+    } else if (u.deband > 0.5) {
+        const float2 px = in.position.xy;
+        color = clamp(color + (pushDebandHash(px + float2(41.0, 7.0)) - 0.5) / 255.0, 0.0, 1.0);
     }
 
     color = (color - 0.5) * u.contrast + 0.5 + u.brightness;
