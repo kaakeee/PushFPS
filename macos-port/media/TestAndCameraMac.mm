@@ -243,7 +243,22 @@ AVCaptureDevice* findMatchingHdmiAudioDevice(AVCaptureDevice* videoDev) {
     return best;
 }
 
-void selectOptimal60FpsNv12Format(AVCaptureDevice* dev) {
+bool isMacroSiliconMs2109(AVCaptureDevice* dev) {
+    if (!dev) return false;
+    NSString* uid = dev.uniqueID ?: @"";
+    NSString* model = dev.modelID ?: @"";
+    if ([uid rangeOfString:@"534d2109" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+        return true;
+    }
+    if ([model rangeOfString:@"VendorID_21325" options:NSCaseInsensitiveSearch].location != NSNotFound &&
+        [model rangeOfString:@"ProductID_8457" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+        return true;
+    }
+    return false;
+}
+
+CMTime selectOptimalCaptureFormat(AVCaptureDevice* dev) {
+    const bool isMs2109 = isMacroSiliconMs2109(dev);
     AVCaptureDeviceFormat* bestFmt = nil;
     AVFrameRateRange* bestRange = nil;
     double bestScore = -1.0;
@@ -263,8 +278,17 @@ void selectOptimal60FpsNv12Format(AVCaptureDevice* dev) {
         for (AVFrameRateRange* r in f.videoSupportedFrameRateRanges) {
             const double maxFps = std::min(120.0, r.maxFrameRate);
             if (maxFps < 29.0) continue;
+
+            // MacroSilicon MS2109 (USB 2.0, 0x534D:0x2109) advertises a bogus 60.00024 Hz range at 1080p
+            // that causes its firmware to throttle down to 25.0 Hz. Force its native 30.0 Hz range instead.
+            if (isMs2109 && dim.height >= 1080 && maxFps > 31.0) continue;
+
             double score = 0.0;
-            if (maxFps >= 59.0) score += 100000.0;
+            if (isMs2109) {
+                if (maxFps >= 29.5 && maxFps <= 30.5) score += 120000.0;
+            } else {
+                if (maxFps >= 59.0) score += 100000.0;
+            }
             if (is16by9) score += 40000.0;
             if (isNv12) score += 20000.0;
             // Prefer 1080p / 1440p / 4K
@@ -281,9 +305,7 @@ void selectOptimal60FpsNv12Format(AVCaptureDevice* dev) {
         NSError* lockErr = nil;
         if ([dev lockForConfiguration:&lockErr]) {
             dev.activeFormat = bestFmt;
-            const CMTime targetDur = (bestRange.maxFrameRate >= 59.0 && bestRange.minFrameRate <= 60.5)
-                ? bestRange.minFrameDuration
-                : bestRange.minFrameDuration;
+            const CMTime targetDur = bestRange.minFrameDuration;
             dev.activeVideoMinFrameDuration = targetDur;
             dev.activeVideoMaxFrameDuration = targetDur;
             [dev unlockForConfiguration];
@@ -294,12 +316,18 @@ void selectOptimal60FpsNv12Format(AVCaptureDevice* dev) {
                 char((sub >> 24) & 0xFF), char((sub >> 16) & 0xFF),
                 char((sub >> 8) & 0xFF), char(sub & 0xFF), 0
             };
+            const double appliedFps = (targetDur.value > 0 && targetDur.timescale > 0)
+                ? (double(targetDur.timescale) / double(targetDur.value))
+                : bestRange.maxFrameRate;
             veyra::log::info("hdmi-capture", std::string("Configured ") +
                              (dev.localizedName ? dev.localizedName.UTF8String : "Capture Card") +
+                             (isMs2109 ? " [MS2109 30Hz lock]" : "") +
                              " -> " + std::to_string(d.width) + "x" + std::to_string(d.height) +
-                             " fourcc=" + fcc + " @ " + std::to_string(int(std::lround(bestRange.maxFrameRate))) + " Hz");
+                             " fourcc=" + fcc + " @ " + std::to_string(appliedFps).substr(0, 5) + " Hz");
+            return targetDur;
         }
     }
+    return kCMTimeInvalid;
 }
 
 } // namespace
@@ -422,8 +450,8 @@ bool LocalSourcesMac::startCamera(const std::string& uniqueId) {
         }
         [session addInput:input];
 
-        // Lock 1080p60 / 1440p60 NV12 (420v) format AFTER adding input so AVCaptureSession preset never overrides it!
-        selectOptimal60FpsNv12Format(dev);
+        // Lock optimal NV12 (420v) format & frame duration AFTER adding input so AVCaptureSession preset never overrides it!
+        const CMTime lockedDur = selectOptimalCaptureFormat(dev);
 
         AVCaptureVideoDataOutput* output = [[AVCaptureVideoDataOutput alloc] init];
         output.alwaysDiscardsLateVideoFrames = YES;
@@ -442,6 +470,17 @@ bool LocalSourcesMac::startCamera(const std::string& uniqueId) {
             return false;
         }
         [session addOutput:output];
+
+        if (CMTIME_IS_VALID(lockedDur)) {
+            if (AVCaptureConnection* conn = [output connectionWithMediaType:AVMediaTypeVideo]) {
+                if (conn.isVideoMinFrameDurationSupported) {
+                    conn.videoMinFrameDuration = lockedDur;
+                }
+                if (conn.isVideoMaxFrameDurationSupported) {
+                    conn.videoMaxFrameDuration = lockedDur;
+                }
+            }
+        }
 
         // Attach matching USB/HDMI Digital Audio input -> default output (e.g. SAMSUNG 4K HDMI TV) when authorized
         AVCaptureAudioPreviewOutput* previewOut = nil;
@@ -484,8 +523,27 @@ bool LocalSourcesMac::startCamera(const std::string& uniqueId) {
         }
         impl_->isRunning = true;
         [session startRunning];
-        veyra::log::info("hdmi-capture", std::string("HDMI capture active on ") +
-                         (dev.localizedName ? dev.localizedName.UTF8String : uniqueId));
+        if (CMTIME_IS_VALID(lockedDur)) {
+            const CMTime curDur = dev.activeVideoMinFrameDuration;
+            if (CMTimeCompare(curDur, lockedDur) != 0) {
+                NSError* relockErr = nil;
+                if ([dev lockForConfiguration:&relockErr]) {
+                    dev.activeVideoMinFrameDuration = lockedDur;
+                    dev.activeVideoMaxFrameDuration = lockedDur;
+                    [dev unlockForConfiguration];
+                }
+            }
+            const CMTime finalDur = dev.activeVideoMinFrameDuration;
+            const double finalHz = (finalDur.value > 0 && finalDur.timescale > 0)
+                ? (double(finalDur.timescale) / double(finalDur.value))
+                : 0.0;
+            veyra::log::info("hdmi-capture", std::string("HDMI capture active on ") +
+                             (dev.localizedName ? dev.localizedName.UTF8String : uniqueId) +
+                             " (activeMinDur=" + std::to_string(finalHz).substr(0, 5) + " Hz)");
+        } else {
+            veyra::log::info("hdmi-capture", std::string("HDMI capture active on ") +
+                             (dev.localizedName ? dev.localizedName.UTF8String : uniqueId));
+        }
         return true;
     }
 }
