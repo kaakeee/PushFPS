@@ -270,17 +270,18 @@ CaptureFormatChoice selectOptimalCaptureFormat(AVCaptureDevice* dev) {
             const double maxFps = std::min(120.0, r.maxFrameRate);
             if (maxFps < 24.0) continue;
 
-            // Lock to clean 1920x1080 @ 30 Hz NV12 (uncompressed on USB3 MS2130/MS2131,
-            // native 30 Hz on USB2 MS2109) so AVCaptureSession never jumps to 4K@18Hz or 2048x1152.
+            // Prefer uncompressed 2560x1440 @ 30 Hz NV12 when supported (e.g. USB3 MS2131),
+            // otherwise clean 1920x1080 @ 30 Hz NV12 (avoiding 3840x2160@18Hz or 2048x1152).
+            const bool is1440p = (dim.width == 2560 && dim.height == 1440);
             const bool is30Hz = (maxFps >= 29.5 && maxFps <= 30.5);
             double score = 0.0;
-            if (is1080p) score += 200000.0;
+            if (is1440p) score += 260000.0;
+            else if (is1080p) score += 200000.0;
             if (is30Hz) score += 120000.0;
             if (is16by9) score += 40000.0;
             if (isNv12) score += 20000.0;
-            // Avoid oversized >1080p modes (e.g. 2048x1152 / 3840x2160@18Hz) when 1080p30 is available
-            if (dim.height > 1080) score -= 80000.0;
-            score += double(std::min<int32_t>(dim.height, 1080)) * 10.0;
+            if (dim.height > 1440) score -= 120000.0;
+            score += double(std::min<int32_t>(dim.height, 1440)) * 10.0;
             if (score > bestScore) {
                 bestScore = score;
                 bestFmt = f;
@@ -310,7 +311,7 @@ CaptureFormatChoice selectOptimalCaptureFormat(AVCaptureDevice* dev) {
                 : bestRange.maxFrameRate;
             veyra::log::info("hdmi-capture", std::string("Configured ") +
                              (dev.localizedName ? dev.localizedName.UTF8String : "Capture Card") +
-                             " [1080p30 lock] -> " + std::to_string(d.width) + "x" + std::to_string(d.height) +
+                             " [30Hz lock] -> " + std::to_string(d.width) + "x" + std::to_string(d.height) +
                              " fourcc=" + fcc + " @ " + std::to_string(appliedFps).substr(0, 5) + " Hz");
         }
     }
@@ -424,11 +425,18 @@ bool LocalSourcesMac::startCamera(const std::string& uniqueId) {
             return false;
         }
 
+        // Pick optimal 1440p30 (USB3) or 1080p30 format BEFORE session preset
+        const CaptureFormatChoice choice = selectOptimalCaptureFormat(dev);
+        const CMTime lockedDur = choice.dur;
+        const CMVideoDimensions chosenDim = choice.fmt
+            ? CMVideoFormatDescriptionGetDimensions(choice.fmt.formatDescription)
+            : CMVideoDimensions{1920, 1080};
+
         AVCaptureSession* session = [[AVCaptureSession alloc] init];
         [session beginConfiguration];
 
-        // Prevent AVCaptureSessionPresetHigh (macOS default) from overriding activeFormat to 3840x2160@18Hz!
-        if ([session canSetSessionPreset:AVCaptureSessionPreset1920x1080]) {
+        // Only apply 1080p preset when targeting 1080p; for 1440p we lock activeFormat directly after commit!
+        if (chosenDim.height <= 1080 && [session canSetSessionPreset:AVCaptureSessionPreset1920x1080]) {
             session.sessionPreset = AVCaptureSessionPreset1920x1080;
         }
 
@@ -442,14 +450,12 @@ bool LocalSourcesMac::startCamera(const std::string& uniqueId) {
         }
         [session addInput:input];
 
-        // Lock 1920x1080 @ 30 Hz NV12 (420v) format & frame duration
-        const CaptureFormatChoice choice = selectOptimalCaptureFormat(dev);
-        const CMTime lockedDur = choice.dur;
-
         AVCaptureVideoDataOutput* output = [[AVCaptureVideoDataOutput alloc] init];
         output.alwaysDiscardsLateVideoFrames = YES;
         output.videoSettings = @{
             (__bridge NSString*)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
+            (__bridge NSString*)kCVPixelBufferWidthKey: @(chosenDim.width),
+            (__bridge NSString*)kCVPixelBufferHeightKey: @(chosenDim.height),
             (__bridge NSString*)kCVPixelBufferMetalCompatibilityKey: @YES,
         };
 
@@ -506,6 +512,17 @@ bool LocalSourcesMac::startCamera(const std::string& uniqueId) {
         }
 
         [session commitConfiguration];
+
+        // Lock exact format & 30 Hz duration AFTER commitConfiguration so AVCaptureSessionPresetHigh cannot override it
+        if (choice.fmt && CMTIME_IS_VALID(lockedDur)) {
+            NSError* preErr = nil;
+            if ([dev lockForConfiguration:&preErr]) {
+                dev.activeFormat = choice.fmt;
+                dev.activeVideoMinFrameDuration = lockedDur;
+                dev.activeVideoMaxFrameDuration = lockedDur;
+                [dev unlockForConfiguration];
+            }
+        }
 
         {
             std::lock_guard lock(impl_->mutex);
