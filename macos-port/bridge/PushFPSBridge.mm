@@ -201,6 +201,7 @@ bool setAwdlInterfaceUpNonInteractive(bool up) {
         _audioTrimMs = 0;
         _fillMode = 0;
         _upscaleMode = 1;
+        _hdmiCaptureMode = 1;
         _presetId = @"gta6";
         _hudFeather = 6.0f;
 
@@ -218,6 +219,7 @@ bool setAwdlInterfaceUpNonInteractive(bool up) {
         _xbox->setAudioVolume(_audioVolume);
         _local->setAudioEnabled(_audioEnabled);
         _local->setAudioVolume(_audioVolume);
+        _local->setPreferredCaptureMode(_hdmiCaptureMode);
     }
     return self;
 }
@@ -243,6 +245,7 @@ bool setAwdlInterfaceUpNonInteractive(bool up) {
     _audioTrimMs = std::clamp(parseInt(ini, "audioTrimMs", 0), -250, 250);
     _fillMode = std::clamp(parseInt(ini, "fillMode", 0), 0, 2);
     _upscaleMode = std::clamp(parseInt(ini, "upscaleMode", 1), 0, 2);
+    _hdmiCaptureMode = std::clamp(parseInt(ini, "hdmiCaptureMode", 1), 0, 1);
     auto it = ini.find("presetId");
     if (it != ini.end() && !it->second.empty()) {
         _presetId = [NSString stringWithUTF8String:it->second.c_str()];
@@ -270,6 +273,7 @@ bool setAwdlInterfaceUpNonInteractive(bool up) {
     out << "audioTrimMs=" << _audioTrimMs << "\n";
     out << "fillMode=" << _fillMode << "\n";
     out << "upscaleMode=" << _upscaleMode << "\n";
+    out << "hdmiCaptureMode=" << _hdmiCaptureMode << "\n";
     out << "presetId=" << (_presetId ? _presetId.UTF8String : "gta6") << "\n";
     out << "language=auto\n";
 }
@@ -378,6 +382,21 @@ bool setAwdlInterfaceUpNonInteractive(bool up) {
 - (void)setUpscaleMode:(int)m {
     _upscaleMode = std::clamp(m, 0, 2);
     [self syncMetalView];
+    [self saveConfig];
+}
+- (void)setHdmiCaptureMode:(int)m {
+    const int clamped = std::clamp(m, 0, 1);
+    if (_hdmiCaptureMode == clamped) return;
+    _hdmiCaptureMode = clamped;
+    if (_local) {
+        _local->setPreferredCaptureMode(clamped);
+        if (_local->running() && _local->activeKind() == "camera") {
+            const std::string devId = _local->activeDeviceId();
+            if (!devId.empty()) {
+                _local->startCamera(devId);
+            }
+        }
+    }
     [self saveConfig];
 }
 
@@ -563,6 +582,7 @@ bool setAwdlInterfaceUpNonInteractive(bool up) {
 - (void)connectXboxServerId:(NSString*)serverId {
     if (!serverId || serverId.length == 0) return;
     _local->stop();
+    if (_engine) _engine->setDirectCapture(false);
     if (_autoSuppressAwdl) {
         if (checkAwdlSudoAuthorized()) {
             _awdlAuthorized = true;
@@ -651,6 +671,7 @@ bool setAwdlInterfaceUpNonInteractive(bool up) {
 - (void)stopAll {
     _xbox->stopStream();
     _local->stop();
+    if (_engine) _engine->setDirectCapture(false);
     _engine->reset();
     _wasXbActive = false;
     if (_awdlSuppressedByUs.exchange(false)) {

@@ -22,10 +22,18 @@ struct HudParams {
     uint  pad;
 };
 
-// 1. Build L1 (half-res) full-range luma directly from zero-copy VideoToolbox NV12 Y plane (BT.709 limited 16..235).
+struct LumaParams {
+    uint isFullRange;
+    uint pad0;
+    uint pad1;
+    uint pad2;
+};
+
+// 1. Build L1 (half-res) full-range luma directly from zero-copy VideoToolbox/UVC NV12 Y plane.
 kernel void pushfps_luma_half_from_nv12(
     texture2d<float, access::read>  srcY  [[texture(0)]],
     texture2d<float, access::write> dstL1 [[texture(1)]],
+    constant LumaParams&            lp    [[buffer(0)]],
     uint2 gid [[thread_position_in_grid]])
 {
     const uint dstW = dstL1.get_width();
@@ -40,7 +48,9 @@ kernel void pushfps_luma_half_from_nv12(
     const uint2 p3 = uint2(min(gid.x * 2 + 1, srcW - 1), min(gid.y * 2 + 1, srcH - 1));
 
     const float avg = 0.25 * (srcY.read(p0).r + srcY.read(p1).r + srcY.read(p2).r + srcY.read(p3).r);
-    const float fullY = clamp((avg - (16.0 / 255.0)) * (255.0 / 219.0), 0.0, 1.0);
+    const float fullY = (lp.isFullRange != 0u)
+        ? clamp(avg, 0.0, 1.0)
+        : clamp((avg - (16.0 / 255.0)) * (255.0 / 219.0), 0.0, 1.0);
     dstL1.write(float4(fullY, 0.0, 0.0, 1.0), gid);
 }
 

@@ -119,6 +119,7 @@ final class PushFPSViewModel: ObservableObject {
 
     @Published var targetMode: Int
     @Published var upscaleMode: Int
+    @Published var hdmiCaptureMode: Int
     @Published var presetId: String
     @Published var hudLock: Bool
     @Published var hudBoxesEnabled: Bool
@@ -147,6 +148,7 @@ final class PushFPSViewModel: ObservableObject {
         self.snapshot = b.pollSnapshot()
         self.targetMode = Int(b.targetMode)
         self.upscaleMode = Int(b.upscaleMode)
+        self.hdmiCaptureMode = Int(b.hdmiCaptureMode)
         self.presetId = b.presetId
         self.hudLock = b.hudLock
         self.hudBoxesEnabled = b.hudBoxesEnabled
@@ -234,6 +236,7 @@ final class PushFPSViewModel: ObservableObject {
 
     func setTargetMode(_ mode: Int) { targetMode = mode; bridge.targetMode = Int32(mode) }
     func setUpscaleMode(_ mode: Int) { upscaleMode = mode; bridge.upscaleMode = Int32(mode) }
+    func setHdmiCaptureMode(_ mode: Int) { hdmiCaptureMode = mode; bridge.hdmiCaptureMode = Int32(mode) }
     var upscaleLabel: String {
         switch upscaleMode {
         case 0: return "1080p"
@@ -521,7 +524,6 @@ struct ContentView: View {
                 .ignoresSafeArea(.all)
             if vm.snapshot.running {
                 PlayerScreen(vm: vm, showToolbar: $showToolbar, isFullscreen: $isFullscreen)
-                    .ignoresSafeArea(.all)
             } else {
                 HomeScreen(vm: vm)
             }
@@ -993,8 +995,8 @@ struct HomeScreen: View {
         return SectionCard(
             title: hasExternal ? "Capturadora HDMI Directa (USB · Zero-Copy MetalFX 4K)" : "Prueba instantánea y Capturadora HDMI",
             subtitle: hasExternal
-                ? "Capturadora HDMI detectada · Señal directa 1080p60 NV12 + Audio Digital USB hacia tu TV 4K sin compresión de red"
-                : "Probá el motor Metal 30 → 120 FPS ahora mismo sin encender la consola, o conectá una capturadora USB"
+                ? "Capturadora HDMI detectada · Señal directa NV12 sin compresión (1080p 30Hz / 2K 30Hz) + Audio Digital USB hacia tu TV 4K"
+                : "Probá el motor Metal 30 → 60/120 FPS ahora mismo sin encender la consola, o conectá una capturadora USB"
         ) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
@@ -1008,7 +1010,7 @@ struct HomeScreen: View {
                             }
                         }
                         .labelsHidden()
-                        .frame(minWidth: 210, maxWidth: 260)
+                        .frame(minWidth: 190, maxWidth: 240)
 
                         Button("Actualizar") { vm.refreshCaptureDevices() }
                             .buttonStyle(SecondaryButtonStyle())
@@ -1022,6 +1024,18 @@ struct HomeScreen: View {
                             Button("Conectar HDMI") { vm.startSelectedCapture() }
                                 .buttonStyle(SecondaryButtonStyle())
                         }
+                    }
+                }
+                if hasExternal {
+                    HStack(spacing: 10) {
+                        Text("Resolución de captura HDMI (30 Hz)")
+                            .font(.system(size: 12.5, weight: .medium)).foregroundColor(PushTheme.text1)
+                        Spacer()
+                        PushSegmentedControl(
+                            options: [(0, "1080p 30Hz"), (1, "2K 30Hz")],
+                            selection: Binding(get: { vm.hdmiCaptureMode }, set: { vm.setHdmiCaptureMode($0) }),
+                            compact: true
+                        )
                     }
                 }
                 HStack {
@@ -1133,10 +1147,15 @@ struct PlayerScreen: View {
                     .frame(width: geo.size.width, height: geo.size.height)
                 }
 
-                // Floating top toolbar & Stats HUD (strictly bounded to geo.size.width, auto-hiding in Fullscreen!)
+                // Floating top toolbar & Stats HUD:
+                // - In Windowed mode: sits strictly BELOW the macOS title bar (zero overlap with traffic lights!).
+                // - In Fullscreen mode: floats 44pt below the top edge so macOS's dropdown menu/titlebar NEVER overlaps our buttons!
                 VStack(alignment: .leading, spacing: 0) {
                     if showToolbar {
-                        playerToolbar(maxWidth: geo.size.width)
+                        let barWidth = isFullscreen ? max(320, geo.size.width - 28) : geo.size.width
+                        playerToolbar(maxWidth: barWidth)
+                            .padding(.top, isFullscreen ? 44 : 0)
+                            .padding(.horizontal, isFullscreen ? 14 : 0)
                             .transition(.opacity.combined(with: .move(edge: .top)))
                     }
                     if vm.showStats {
@@ -1152,7 +1171,6 @@ struct PlayerScreen: View {
             .frame(width: geo.size.width, height: geo.size.height)
             .clipped()
         }
-        .ignoresSafeArea(.all)
         .onAppear {
             if let win = NSApp.keyWindow ?? NSApp.windows.first, win.styleMask.contains(.fullScreen) {
                 isFullscreen = true
@@ -1191,13 +1209,14 @@ struct PlayerScreen: View {
     }
 
     private func playerToolbar(maxWidth: CGFloat) -> some View {
-        let compact = maxWidth < 1120
+        let compact = maxWidth < 1180
         let fsTitle = isFullscreen ? (compact ? "⤡ Salir" : "Salir completa") : (compact ? "⤢ Completa" : "Pantalla completa")
         let aspectTitle = (vm.fillMode == 1) ? "Llenar" : "16:9"
+        let isHdmi = (vm.snapshot.sourceKind == "camera")
 
         return ViewThatFits(in: .horizontal) {
             // Single-row adaptive toolbar
-            HStack(spacing: compact ? 6 : 9) {
+            HStack(spacing: compact ? 6 : 8) {
                 Button("← Salir") { vm.stopSession() }
                     .buttonStyle(SecondaryButtonStyle())
 
@@ -1209,11 +1228,21 @@ struct PlayerScreen: View {
                     compact: true
                 )
 
+                if isHdmi {
+                    PushSegmentedControl(
+                        options: [(0, "In 1080p"), (1, "In 2K")],
+                        selection: Binding(get: { vm.hdmiCaptureMode }, set: { vm.setHdmiCaptureMode($0) }),
+                        compact: true
+                    )
+                    .help("Resolución de entrada de la capturadora HDMI (30 Hz sin compresión)")
+                }
+
                 PushSegmentedControl(
                     options: [(0, "1080p"), (1, "2K"), (2, "4K")],
                     selection: Binding(get: { vm.upscaleMode }, set: { vm.setUpscaleMode($0) }),
                     compact: true
                 )
+                .help("Resolución de salida MetalFX")
 
                 HStack(spacing: 4) {
                     PushPillToggle(label: "HUD", isOn: Binding(get: { vm.hudBoxesEnabled }, set: { vm.setHudBoxesEnabled($0) }))
@@ -1231,11 +1260,13 @@ struct PlayerScreen: View {
 
                 Spacer(minLength: 4)
 
-                HStack(spacing: 5) {
-                    Circle().fill(vm.snapshot.controllerConnected ? PushTheme.accent : PushTheme.warn).frame(width: 7, height: 7)
-                    if !compact {
-                        Text(vm.snapshot.controllerConnected ? "Mando OK" : "Sin mando")
-                            .font(.system(size: 11.5, weight: .medium)).foregroundColor(PushTheme.text2)
+                if !isHdmi {
+                    HStack(spacing: 5) {
+                        Circle().fill(vm.snapshot.controllerConnected ? PushTheme.accent : PushTheme.warn).frame(width: 7, height: 7)
+                        if !compact {
+                            Text(vm.snapshot.controllerConnected ? "Mando OK" : "Sin mando")
+                                .font(.system(size: 11.5, weight: .medium)).foregroundColor(PushTheme.text2)
+                        }
                     }
                 }
 
@@ -1263,6 +1294,13 @@ struct PlayerScreen: View {
                         selection: Binding(get: { vm.targetMode }, set: { vm.setTargetMode($0) }),
                         compact: true
                     )
+                    if isHdmi {
+                        PushSegmentedControl(
+                            options: [(0, "In 1080p"), (1, "In 2K")],
+                            selection: Binding(get: { vm.hdmiCaptureMode }, set: { vm.setHdmiCaptureMode($0) }),
+                            compact: true
+                        )
+                    }
                     PushSegmentedControl(
                         options: [(0, "1080p"), (1, "2K"), (2, "4K")],
                         selection: Binding(get: { vm.upscaleMode }, set: { vm.setUpscaleMode($0) }),
@@ -1287,8 +1325,18 @@ struct PlayerScreen: View {
             .padding(.horizontal, 10).padding(.vertical, 7)
             .frame(width: maxWidth)
         }
-        .background(Color(red: 0.055, green: 0.062, blue: 0.08).opacity(isFullscreen ? 0.84 : 0.92))
-        .overlay(Rectangle().frame(height: 1).foregroundColor(PushTheme.stroke), alignment: .bottom)
+        .background(Color(red: 0.055, green: 0.062, blue: 0.08).opacity(isFullscreen ? 0.88 : 0.94))
+        .clipShape(RoundedRectangle(cornerRadius: isFullscreen ? 12 : 0))
+        .overlay(
+            Group {
+                if isFullscreen {
+                    RoundedRectangle(cornerRadius: 12).stroke(PushTheme.stroke, lineWidth: 1)
+                } else {
+                    Rectangle().frame(height: 1).foregroundColor(PushTheme.stroke)
+                }
+            },
+            alignment: isFullscreen ? .center : .bottom
+        )
         .onHover { hovering in
             if hovering {
                 hideWorkItem?.cancel()

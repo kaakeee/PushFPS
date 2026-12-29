@@ -248,7 +248,9 @@ struct CaptureFormatChoice {
     CMTime dur = kCMTimeInvalid;
 };
 
-CaptureFormatChoice selectOptimalCaptureFormat(AVCaptureDevice* dev) {
+CaptureFormatChoice selectOptimalCaptureFormat(AVCaptureDevice* dev, int preferredMode) {
+    // preferredMode: 0 = 1080p 30 Hz, 1 = 2K (2560x1440) 30 Hz (falls back to 1080p 30 Hz if unsupported)
+    const bool want1440p = (preferredMode >= 1);
     CaptureFormatChoice choice;
     AVCaptureDeviceFormat* bestFmt = nil;
     AVFrameRateRange* bestRange = nil;
@@ -270,18 +272,22 @@ CaptureFormatChoice selectOptimalCaptureFormat(AVCaptureDevice* dev) {
             const double maxFps = std::min(120.0, r.maxFrameRate);
             if (maxFps < 24.0) continue;
 
-            // Prefer uncompressed 2560x1440 @ 30 Hz NV12 when supported (e.g. USB3 MS2131),
-            // otherwise clean 1920x1080 @ 30 Hz NV12 (avoiding 3840x2160@18Hz or 2048x1152).
             const bool is1440p = (dim.width == 2560 && dim.height == 1440);
             const bool is30Hz = (maxFps >= 29.5 && maxFps <= 30.5);
             double score = 0.0;
-            if (is1440p) score += 260000.0;
-            else if (is1080p) score += 200000.0;
+            if (want1440p) {
+                if (is1440p) score += 260000.0;
+                else if (is1080p) score += 200000.0;
+                if (dim.height > 1440) score -= 120000.0;
+            } else {
+                if (is1080p) score += 260000.0;
+                if (dim.height > 1080) score -= 120000.0;
+            }
             if (is30Hz) score += 120000.0;
             if (is16by9) score += 40000.0;
             if (isNv12) score += 20000.0;
-            if (dim.height > 1440) score -= 120000.0;
-            score += double(std::min<int32_t>(dim.height, 1440)) * 10.0;
+            const int32_t capH = want1440p ? 1440 : 1080;
+            score += double(std::min<int32_t>(dim.height, capH)) * 10.0;
             if (score > bestScore) {
                 bestScore = score;
                 bestFmt = f;
@@ -326,6 +332,8 @@ struct LocalSourcesMac::Impl {
     std::atomic<bool> isRunning{false};
     std::mutex mutex;
     std::string kind;
+    std::string deviceId;
+    int preferredCaptureMode = 1; // 0 = 1080p 30 Hz, 1 = 2K (2560x1440) 30 Hz
     std::thread testThread;
     AVCaptureSession* captureSession = nil;
     PushFPSCameraDelegate* cameraDelegate = nil;
@@ -368,6 +376,7 @@ std::vector<CaptureDeviceInfo> LocalSourcesMac::listCaptureDevices() const {
 bool LocalSourcesMac::startTestPattern(bool uneven) {
     stop();
     impl_->engine->reset();
+    impl_->engine->setDirectCapture(false);
     impl_->stopFlag = false;
     impl_->isRunning = true;
     {
@@ -398,6 +407,12 @@ bool LocalSourcesMac::startTestPattern(bool uneven) {
 bool LocalSourcesMac::startCamera(const std::string& uniqueId) {
     stop();
     impl_->engine->reset();
+    impl_->engine->setDirectCapture(true);
+    int mode = 1;
+    {
+        std::lock_guard lock(impl_->mutex);
+        mode = impl_->preferredCaptureMode;
+    }
     @autoreleasepool {
         const AVAuthorizationStatus vAuth = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
         if (vAuth == AVAuthorizationStatusDenied || vAuth == AVAuthorizationStatusRestricted) {
@@ -425,8 +440,8 @@ bool LocalSourcesMac::startCamera(const std::string& uniqueId) {
             return false;
         }
 
-        // Pick optimal 1440p30 (USB3) or 1080p30 format BEFORE session preset
-        const CaptureFormatChoice choice = selectOptimalCaptureFormat(dev);
+        // Pick optimal 2K30 or 1080p30 format BEFORE session preset
+        const CaptureFormatChoice choice = selectOptimalCaptureFormat(dev, mode);
         const CMTime lockedDur = choice.dur;
         const CMVideoDimensions chosenDim = choice.fmt
             ? CMVideoFormatDescriptionGetDimensions(choice.fmt.formatDescription)
@@ -530,6 +545,7 @@ bool LocalSourcesMac::startCamera(const std::string& uniqueId) {
             impl_->cameraDelegate = del;
             impl_->audioPreview = previewOut;
             impl_->kind = "camera";
+            impl_->deviceId = uniqueId;
         }
         impl_->isRunning = true;
         [session startRunning];
@@ -560,6 +576,16 @@ bool LocalSourcesMac::startCamera(const std::string& uniqueId) {
     }
 }
 
+void LocalSourcesMac::setPreferredCaptureMode(int mode) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->preferredCaptureMode = std::clamp(mode, 0, 1);
+}
+
+int LocalSourcesMac::preferredCaptureMode() const {
+    std::lock_guard lock(impl_->mutex);
+    return impl_->preferredCaptureMode;
+}
+
 void LocalSourcesMac::setAudioEnabled(bool enabled) {
     std::lock_guard lock(impl_->mutex);
     impl_->audioEnabled = enabled;
@@ -588,11 +614,13 @@ void LocalSourcesMac::stop() {
             impl_->cameraDelegate = nil;
             impl_->audioPreview = nil;
             impl_->kind.clear();
+            impl_->deviceId.clear();
         }
         if (sess) {
             [sess stopRunning];
         }
     }
+    impl_->engine->setDirectCapture(false);
     impl_->isRunning = false;
 }
 
@@ -601,6 +629,11 @@ bool LocalSourcesMac::running() const { return impl_->isRunning.load(); }
 std::string LocalSourcesMac::activeKind() const {
     std::lock_guard lock(impl_->mutex);
     return impl_->kind;
+}
+
+std::string LocalSourcesMac::activeDeviceId() const {
+    std::lock_guard lock(impl_->mutex);
+    return impl_->deviceId;
 }
 
 } // namespace pushfps_mac

@@ -28,11 +28,14 @@ public:
     std::vector<CaptureDeviceInfo> listCaptureDevices() const;
     bool startTestPattern(bool uneven = false);
     bool startCamera(const std::string& uniqueId);
+    void setPreferredCaptureMode(int mode);  // 0 = 1080p 30 Hz, 1 = 2K (2560x1440) 30 Hz
+    int preferredCaptureMode() const;
     void setAudioEnabled(bool enabled);
     void setAudioVolume(float volume);
     void stop();
     bool running() const;
-    std::string activeKind() const;  // "", "test", "camera"
+    std::string activeKind() const;      // "", "test", "camera"
+    std::string activeDeviceId() const;
 
 private:
     struct Impl;

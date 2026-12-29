@@ -38,6 +38,13 @@ struct HudParams {
     uint32_t pad;
 };
 
+struct LumaParams {
+    uint32_t isFullRange;
+    uint32_t pad0;
+    uint32_t pad1;
+    uint32_t pad2;
+};
+
 int64_t nowNs() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
         Clock::now().time_since_epoch()).count();
@@ -142,6 +149,8 @@ struct MetalEngineMac::Impl {
     double latencyMsAvg = 0.0;
     bool autoPassthrough = false;
     bool passthroughPrimed = false;
+    bool directCapture = false;
+    bool loggedColorMode = false;
     int lastWidth = 0;
     int lastHeight = 0;
 
@@ -352,6 +361,7 @@ struct MetalEngineMac::Impl {
         latencyMsAvg = 0.0;
         autoPassthrough = false;
         passthroughPrimed = false;
+        loggedColorMode = false;
         pllInit = false;
         pllOffsetNs = 0;
         wifiJitterMsAvg = 3.0;
@@ -375,6 +385,8 @@ struct MetalEngineMac::Impl {
         const uint32_t gy = uint32_t(outFlow.height);
 
         // Pass 1: Coarse at L3 (1/8 res) -> flowTmpA
+        // Scale search range proportionally to frame resolution:
+        // 1920x1080 -> +-80 x +-56 px, 2560x1440 -> +-112 x +-72 px (eliminates 2K fast-pan tearing!)
         FlowParams pCoarse{};
         pCoarse.gridX = gx;
         pCoarse.gridY = gy;
@@ -382,8 +394,8 @@ struct MetalEngineMac::Impl {
         pCoarse.lumaH = uint32_t(aL3.height);
         pCoarse.blockStep = float(blockSize) / 8.0f;
         pCoarse.scaleToFull = 8.0f;
-        pCoarse.searchRadiusX = 8; // +-64 full-res pixels horizontal pan
-        pCoarse.searchRadiusY = 6; // +-48 full-res pixels vertical pan
+        pCoarse.searchRadiusX = std::clamp(int32_t(std::lround(double(fullW) * 14.0 / 2560.0)), 8, 16);
+        pCoarse.searchRadiusY = std::clamp(int32_t(std::lround(double(fullH) * 9.0 / 1440.0)), 6, 12);
 
         [enc setTexture:aL3 atIndex:0];
         [enc setTexture:bL3 atIndex:1];
@@ -506,8 +518,9 @@ struct MetalEngineMac::Impl {
             return;
         }
 
-        // Frame generation is ON -> build L1..L3 luma pyramid on M4 GPU (~0.08 ms)
-        const int blockSize = (cfg.quality == 0) ? 32 : 16;
+        // Frame generation is ON -> build L1..L3 luma pyramid on M4 GPU
+        // Apple M4 Fine/Ultra uses 8x8 blocks (4x finer silhouette edges), Fast uses 16x16 blocks.
+        const int blockSize = (cfg.quality == 0) ? 16 : 8;
         ensurePools(frame->width, frame->height, blockSize);
         const PyrSet& ps = pyrRing[pyrIdx];
         pyrIdx = (pyrIdx + 1) % pyrRing.size();
@@ -515,21 +528,30 @@ struct MetalEngineMac::Impl {
         frame->l2 = ps.l2;
         frame->l3 = ps.l3;
 
-        const bool canDedup = cfg.removeDuplicates && prevRef && prevRef->l2 &&
-                              prevRef->width == frame->width && prevRef->height == frame->height;
-
-        @autoreleasepool {
-            if (canDedup) {
-                std::memset(dedupBuf.contents, 0, sizeof(uint32_t) * 4);
+        int64_t sinceKeptBefore = 100'000'000LL;
+        {
+            std::lock_guard lock(m);
+            if (lastKeptArrivalNs > 0) {
+                sinceKeptBefore = arrivalNs - lastKeptArrivalNs;
             }
-            id<MTLCommandBuffer> pyrCb = [computeQueue commandBuffer];
-            id<MTLComputeCommandEncoder> enc = [pyrCb computeCommandEncoder];
+        }
+        // Only run synchronous GPU dedup check when frames arrive faster than 26 ms (~60 Hz signal carrying 30 FPS).
+        // On native 30 Hz HDMI capture (sinceKept >= 33 ms), skip dedup completely -> 0 CPU wait, single async GPU submit!
+        const bool canDedup = cfg.removeDuplicates && prevRef && prevRef->l2 &&
+                              prevRef->width == frame->width && prevRef->height == frame->height &&
+                              (sinceKeptBefore < 26'000'000LL);
 
-            // Build L1 from NV12 Y or BGRA
+        auto encodePyramid = [&](id<MTLComputeCommandEncoder> enc) {
             [enc setTexture:frame->texY atIndex:0];
             [enc setTexture:frame->l1 atIndex:1];
-            dispatch2D(enc, frame->isNv12 ? psoLumaNv12 : psoLumaBgra,
-                       uint32_t(frame->l1.width), uint32_t(frame->l1.height));
+            if (frame->isNv12) {
+                LumaParams lp{};
+                lp.isFullRange = (frame->nv12ColorMode == 2 || frame->nv12ColorMode == 4) ? 1u : 0u;
+                [enc setBytes:&lp length:sizeof(lp) atIndex:0];
+                dispatch2D(enc, psoLumaNv12, uint32_t(frame->l1.width), uint32_t(frame->l1.height));
+            } else {
+                dispatch2D(enc, psoLumaBgra, uint32_t(frame->l1.width), uint32_t(frame->l1.height));
+            }
 
             // L1 -> L2
             [enc setTexture:frame->l1 atIndex:0];
@@ -540,9 +562,19 @@ struct MetalEngineMac::Impl {
             [enc setTexture:frame->l2 atIndex:0];
             [enc setTexture:frame->l3 atIndex:1];
             dispatch2D(enc, psoDown2x, uint32_t(frame->l3.width), uint32_t(frame->l3.height));
+        };
 
-            // GPU duplicate-frame check on L2
-            if (canDedup) {
+        bool pyramidEncoded = false;
+        if (canDedup) {
+            @autoreleasepool {
+                std::memset(dedupBuf.contents, 0, sizeof(uint32_t) * 4);
+                id<MTLCommandBuffer> pyrCb = [computeQueue commandBuffer];
+                id<MTLComputeCommandEncoder> enc = [pyrCb computeCommandEncoder];
+
+                encodePyramid(enc);
+                pyramidEncoded = true;
+
+                // GPU duplicate-frame check on L2
                 [enc setTexture:prevRef->l2 atIndex:0];
                 [enc setTexture:frame->l2 atIndex:1];
                 [enc setBuffer:dedupBuf offset:0 atIndex:0];
@@ -552,26 +584,17 @@ struct MetalEngineMac::Impl {
                 const uint32_t gx = (w2 + 15) / 16;
                 const uint32_t gy = (h2 + 15) / 16;
                 [enc dispatchThreadgroups:MTLSizeMake(gx, gy, 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
-            }
 
-            [enc endEncoding];
-            [pyrCb commit];
-
-            if (canDedup) {
+                [enc endEncoding];
+                [pyrCb commit];
                 [pyrCb waitUntilCompleted];
+
                 const uint32_t* st = reinterpret_cast<const uint32_t*>(dedupBuf.contents);
                 const uint32_t cnt = st[2];
                 if (cnt > 0) {
                     const double meanAbs = double(st[0]) / double(cnt);
                     const double chgFrac = double(st[1]) / double(cnt);
-                    int64_t sinceKept = 0;
-                    {
-                        std::lock_guard lock(m);
-                        sinceKept = lastKeptArrivalNs > 0 ? (arrivalNs - lastKeptArrivalNs) : 100'000'000LL;
-                    }
-                    // Drop duplicate 60Hz repeated frame (arriving ~16.7 ms after real frame),
-                    // never dropping real 30 FPS frames (arriving >= 25 ms after previous kept frame).
-                    if (meanAbs < 1.8 && chgFrac < 0.006 && sinceKept < 25'000'000LL) {
+                    if (meanAbs < 1.8 && chgFrac < 0.006) {
                         std::lock_guard lock(m);
                         ++duplicates;
                         return;
@@ -650,10 +673,21 @@ struct MetalEngineMac::Impl {
         }
 
         if (shouldAutoPass || !prevA || !prevA->l1 || !prevA->l2 || !prevA->l3) {
+            // Still build pyramid asynchronously on frame #1 so the next frame has valid prevA->l1..l3!
+            if (!shouldAutoPass && !pyramidEncoded) {
+                @autoreleasepool {
+                    id<MTLCommandBuffer> pyrCb = [computeQueue commandBuffer];
+                    id<MTLComputeCommandEncoder> enc = [pyrCb computeCommandEncoder];
+                    encodePyramid(enc);
+                    [enc endEncoding];
+                    [pyrCb commit];
+                }
+            }
             return;
         }
 
-        // Dispatch Bidirectional Optical Flow + GPU Live HUD Lock ASYNCHRONOUSLY on Apple M4 GPU!
+        // Dispatch L1..L3 pyramid (if not already encoded) + Bidirectional Optical Flow + GPU Live HUD Lock
+        // in ONE single 100% ASYNCHRONOUS Metal command buffer on Apple M4 GPU!
         const FlowSet& fs = flowRing[flowIdx];
         flowIdx = (flowIdx + 1) % flowRing.size();
 
@@ -680,6 +714,10 @@ struct MetalEngineMac::Impl {
             [blit endEncoding];
 
             id<MTLComputeCommandEncoder> enc = [flowCb computeCommandEncoder];
+
+            if (!pyramidEncoded) {
+                encodePyramid(enc);
+            }
 
             // Forward flow (prevA -> frame) + scene-cut error stats
             encodeOneDirectionFlow(enc,
@@ -782,6 +820,11 @@ MetalEngineSettings MetalEngineMac::settings() const {
     return impl_->settings;
 }
 
+void MetalEngineMac::setDirectCapture(bool direct) {
+    std::lock_guard lock(impl_->m);
+    impl_->directCapture = direct;
+}
+
 void MetalEngineMac::pushNv12(CVPixelBufferRef pixelBuffer, int64_t arrivalNs, int64_t sourcePtsNs) {
     if (!pixelBuffer || !impl_ || !impl_->texCache) return;
 
@@ -808,10 +851,29 @@ void MetalEngineMac::pushNv12(CVPixelBufferRef pixelBuffer, int64_t arrivalNs, i
             return;
         }
 
+        const OSType pixFmt = CVPixelBufferGetPixelFormatType(pixelBuffer);
+        const bool isFullRange = (pixFmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange);
+        bool isBt601 = false;
+        if (CFTypeRef matrixRef = CVBufferCopyAttachment(pixelBuffer, kCVImageBufferYCbCrMatrixKey, nullptr)) {
+            if (CFGetTypeID(matrixRef) == CFStringGetTypeID()) {
+                isBt601 = (CFStringCompare(static_cast<CFStringRef>(matrixRef),
+                                           kCVImageBufferYCbCrMatrix_ITU_R_601_4, 0) == kCFCompareEqualTo);
+            }
+            CFRelease(matrixRef);
+        }
+        const int colorMode = isBt601 ? (isFullRange ? 4 : 3) : (isFullRange ? 2 : 1);
+        if (!impl_->loggedColorMode) {
+            impl_->loggedColorMode = true;
+            veyra::log::info("metal-engine", std::string("NV12 color space: ") +
+                             (isBt601 ? "BT.601" : "BT.709") + " " +
+                             (isFullRange ? "Full (0-255)" : "Limited (16-235)"));
+        }
+
         auto frame = std::make_shared<MetalFrame>();
         frame->width = int(wY);
         frame->height = int(hY);
         frame->isNv12 = true;
+        frame->nv12ColorMode = colorMode;
         frame->pixelBuffer = CVPixelBufferRetain(pixelBuffer);
         frame->cvTexY = cvY;
         frame->cvTexCbCr = cvCbCr;
@@ -924,10 +986,18 @@ MetalPick MetalEngineMac::pick(int64_t displayNs) {
         // Delay slews ultra-smoothly (+-0.12 ms/VSync max) so sampleTime advances at exact 1.000x speed!
         const double frameMs = std::clamp(impl_->contentIntervalNs / 1e6, 15.0, 35.0);
         const double excessBurstMs = std::max(0.0, impl_->burstGapPeakMs - frameMs);
-        const double minMarginMs = impl_->settings.lowLatency ? 6.0 : 10.0;
-        const double maxMarginMs = impl_->settings.lowLatency ? 14.0 : 105.0;
-        const double observedJitterMs = std::max(impl_->wifiJitterPeakMs, excessBurstMs);
-        const double jitterMarginMs = std::clamp(observedJitterMs + impl_->estimateMsAvg + (impl_->settings.lowLatency ? 3.5 : 6.0), minMarginMs, maxMarginMs);
+        double jitterMarginMs = 0.0;
+        if (impl_->directCapture && impl_->settings.lowLatency) {
+            // Direct USB 3.0 HDMI capture has < 1.5 ms arrival jitter: keep tight 3.0-6.5 ms cushion
+            // instead of Wi-Fi's 14 ms buffer -> cuts ~9-10 ms net latency!
+            const double directJitter = std::min(impl_->wifiJitterMsAvg * 1.5, 2.5);
+            jitterMarginMs = std::clamp(directJitter + impl_->estimateMsAvg + 1.5, 3.0, 6.5);
+        } else {
+            const double minMarginMs = impl_->settings.lowLatency ? 6.0 : 10.0;
+            const double maxMarginMs = impl_->settings.lowLatency ? 14.0 : 105.0;
+            const double observedJitterMs = std::max(impl_->wifiJitterPeakMs, excessBurstMs);
+            jitterMarginMs = std::clamp(observedJitterMs + impl_->estimateMsAvg + (impl_->settings.lowLatency ? 3.5 : 6.0), minMarginMs, maxMarginMs);
+        }
         const double targetDelayNs = frameMs * 1e6 + jitterMarginMs * 1e6;
         if (impl_->delayNs <= 0.0) {
             impl_->delayNs = targetDelayNs;

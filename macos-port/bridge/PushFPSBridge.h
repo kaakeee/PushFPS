@@ -84,6 +84,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) int audioTrimMs;
 @property (nonatomic, assign) int fillMode;
 @property (nonatomic, assign) int upscaleMode;         // 0=1080p, 1=2K (1440p), 2=4K (2160p) Metal output upscaling
+@property (nonatomic, assign) int hdmiCaptureMode;     // 0=1080p 30 Hz, 1=2K (2560x1440) 30 Hz HDMI capture input
 @property (nonatomic, copy) NSString* presetId;        // "gta6" by default
 @property (nonatomic, readonly) BOOL isPortableMode;
 @property (nonatomic, readonly) NSString* configFilePath;

@@ -22,7 +22,7 @@ struct MetalEngineSettings {
     bool pacingRepair = false;
     bool lowLatency = true;      // true = tight minimum buffer; false = auto-absorb macOS Wi-Fi AWDL bursts
     bool hudLock = true;
-    int quality = 1;             // 0 = Fast (32px blocks, L2 refine), 1 = Fine (16px blocks, L1 refine)
+    int quality = 1;             // 0 = Fast (16px blocks, L2 refine), 1 = Ultra (8px blocks, L1 refine on Apple M4)
 };
 
 struct MetalEngineStats {
@@ -69,6 +69,7 @@ struct MetalFrame {
     int64_t arrivalNs = 0;
     int64_t contentNs = 0;
     bool isNv12 = false;
+    int nv12ColorMode = 0;         // 0=BGRA, 1=BT.709 Limited, 2=BT.709 Full, 3=BT.601 Limited, 4=BT.601 Full
 
     CVPixelBufferRef pixelBuffer = nullptr;
     CVMetalTextureRef cvTexY = nullptr;
@@ -122,6 +123,7 @@ public:
 
     void setSettings(const MetalEngineSettings& settings);
     MetalEngineSettings settings() const;
+    void setDirectCapture(bool direct);
 
     // Zero-copy VideoToolbox NV12 frame ingress (retains CVPixelBufferRef internally).
     // sourcePtsNs: optional monotonic hardware presentation timestamp (e.g. from Xbox 90 kHz RTP clock)

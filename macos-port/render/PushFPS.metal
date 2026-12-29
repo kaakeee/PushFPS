@@ -30,7 +30,7 @@ struct FrameUniforms {
     float saturation;       // 0..2 (neutral 1)
     float gamma;            // 0.5..2 (neutral 1)
     float showHudOutline;   // 1 = draw subtle PushFPS neon outline around HUD boxes
-    float isNv12;           // 1 = zero-copy VideoToolbox/UVC NV12 BT.709, 0 = BGRA8Unorm
+    float isNv12;           // 0=BGRA, 1=NV12 BT.709 Limited, 2=NV12 BT.709 Full, 3=NV12 BT.601 Limited, 4=NV12 BT.601 Full
     float sharpness;        // 0..0.5 Contrast-Adaptive Sharpening strength
     float deband;           // PushFPS v4.9.0 band smoothing: 0 = off, 1 = light, 2 = medium
     float4 hudBoxes[4];     // Each box: (left, top, right, bottom) normalized 0..1
@@ -62,13 +62,22 @@ vertex VertexOut pushfps_vertex(uint vid [[vertex_id]],
     return out;
 }
 
-static inline float3 nv12ToRgb709(float yRaw, float2 cbcrRaw) {
-    const float y  = (yRaw - (16.0 / 255.0)) * (255.0 / 219.0);
-    const float cb = (cbcrRaw.x - (128.0 / 255.0)) * (255.0 / 224.0);
-    const float cr = (cbcrRaw.y - (128.0 / 255.0)) * (255.0 / 224.0);
-    const float r  = y + 1.5748   * cr;
-    const float g  = y - 0.187324 * cb - 0.468124 * cr;
-    const float b  = y + 1.8556   * cb;
+static inline float3 nv12ToRgb(float yRaw, float2 cbcrRaw, int colorMode) {
+    const bool isFull = (colorMode == 2 || colorMode == 4);
+    const bool is601  = (colorMode == 3 || colorMode == 4);
+    const float y  = isFull ? yRaw : (yRaw - (16.0 / 255.0)) * (255.0 / 219.0);
+    const float cb = isFull ? (cbcrRaw.x - 0.5) : (cbcrRaw.x - (128.0 / 255.0)) * (255.0 / 224.0);
+    const float cr = isFull ? (cbcrRaw.y - 0.5) : (cbcrRaw.y - (128.0 / 255.0)) * (255.0 / 224.0);
+    float r, g, b;
+    if (is601) {
+        r = y + 1.402    * cr;
+        g = y - 0.344136 * cb - 0.714136 * cr;
+        b = y + 1.772    * cb;
+    } else {
+        r = y + 1.5748   * cr;
+        g = y - 0.187324 * cb - 0.468124 * cr;
+        b = y + 1.8556   * cb;
+    }
     return clamp(float3(r, g, b), 0.0, 1.0);
 }
 
@@ -76,9 +85,9 @@ static inline float3 sampleFrame(texture2d<float> texY,
                                  texture2d<float> texCbCr,
                                  sampler s,
                                  float2 uv,
-                                 bool isNv12) {
-    if (isNv12) {
-        return nv12ToRgb709(texY.sample(s, uv).r, texCbCr.sample(s, uv).rg);
+                                 int colorMode) {
+    if (colorMode > 0) {
+        return nv12ToRgb(texY.sample(s, uv).r, texCbCr.sample(s, uv).rg, colorMode);
     }
     return texY.sample(s, uv).rgb;
 }
@@ -89,14 +98,14 @@ static inline float3 sampleFrameCAS(texture2d<float> texY,
                                     sampler s,
                                     float2 uv,
                                     float2 invSize,
-                                    bool isNv12,
+                                    int colorMode,
                                     float sharpness) {
-    const float3 c = sampleFrame(texY, texCbCr, s, uv, isNv12);
+    const float3 c = sampleFrame(texY, texCbCr, s, uv, colorMode);
     if (sharpness <= 0.001) return c;
-    const float3 n = sampleFrame(texY, texCbCr, s, uv + float2(0.0, -invSize.y), isNv12);
-    const float3 e = sampleFrame(texY, texCbCr, s, uv + float2( invSize.x, 0.0), isNv12);
-    const float3 w = sampleFrame(texY, texCbCr, s, uv + float2(-invSize.x, 0.0), isNv12);
-    const float3 so = sampleFrame(texY, texCbCr, s, uv + float2(0.0,  invSize.y), isNv12);
+    const float3 n = sampleFrame(texY, texCbCr, s, uv + float2(0.0, -invSize.y), colorMode);
+    const float3 e = sampleFrame(texY, texCbCr, s, uv + float2( invSize.x, 0.0), colorMode);
+    const float3 w = sampleFrame(texY, texCbCr, s, uv + float2(-invSize.x, 0.0), colorMode);
+    const float3 so = sampleFrame(texY, texCbCr, s, uv + float2(0.0,  invSize.y), colorMode);
 
     const float3 mn = min(min(min(n, so), min(e, w)), c);
     const float3 mx = max(max(max(n, so), max(e, w)), c);
@@ -119,7 +128,8 @@ fragment float4 pushfps_fragment(VertexOut in [[stage_in]],
     const float2 uv = in.texCoord;
     const float2 p = uv * u.frameSize;
     const float2 invSize = 1.0 / max(u.frameSize, float2(1.0));
-    const bool isNv12 = (u.isNv12 > 0.5);
+    const int colorMode = int(u.isNv12 + 0.5);
+    const bool isNv12 = (colorMode > 0);
     float3 color;
 
     // Evaluate game-preset HUD protection boxes (rectangles and ellipses matching v4.8.0 NrProtection).
@@ -149,7 +159,7 @@ fragment float4 pushfps_fragment(VertexOut in [[stage_in]],
     }
 
     if (u.mode < 0.5) {
-        color = sampleFrameCAS(texA_Y, texA_CbCr, linearClamp, uv, invSize, isNv12, u.sharpness);
+        color = sampleFrameCAS(texA_Y, texA_CbCr, linearClamp, uv, invSize, colorMode, u.sharpness);
     } else {
         const float t = u.phase;
         // Hardware bilinear sample directly from RG16Float GPU optical flow fields!
@@ -164,10 +174,10 @@ fragment float4 pushfps_fragment(VertexOut in [[stage_in]],
         const float2 uvA2 = clamp((p - t * vk) * invSize, uvMin, uvMax);
         const float2 uvB2 = clamp((p + (1.0 - t) * vk) * invSize, uvMin, uvMax);
 
-        const float3 a1 = sampleFrameCAS(texA_Y, texA_CbCr, linearClamp, uvA1, invSize, isNv12, u.sharpness);
-        const float3 b1 = sampleFrameCAS(texB_Y, texB_CbCr, linearClamp, uvB1, invSize, isNv12, u.sharpness);
-        const float3 a2 = sampleFrameCAS(texA_Y, texA_CbCr, linearClamp, uvA2, invSize, isNv12, u.sharpness);
-        const float3 b2 = sampleFrameCAS(texB_Y, texB_CbCr, linearClamp, uvB2, invSize, isNv12, u.sharpness);
+        const float3 a1 = sampleFrameCAS(texA_Y, texA_CbCr, linearClamp, uvA1, invSize, colorMode, u.sharpness);
+        const float3 b1 = sampleFrameCAS(texB_Y, texB_CbCr, linearClamp, uvB1, invSize, colorMode, u.sharpness);
+        const float3 a2 = sampleFrameCAS(texA_Y, texA_CbCr, linearClamp, uvA2, invSize, colorMode, u.sharpness);
+        const float3 b2 = sampleFrameCAS(texB_Y, texB_CbCr, linearClamp, uvB2, invSize, colorMode, u.sharpness);
 
         const float e1 = dot(abs(a1 - b1), float3(1.0 / 3.0));
         const float e2 = dot(abs(a2 - b2), float3(1.0 / 3.0));
@@ -176,7 +186,13 @@ fragment float4 pushfps_fragment(VertexOut in [[stage_in]],
         const float w2 = 1.0 / ((e2 + eps) * (e2 + eps));
         float3 c = (mix(a1, b1, t) * w1 + mix(a2, b2, t) * w2) / (w1 + w2);
 
-        const float occlusion = smoothstep(u.errLow, u.errHigh, min(e1, e2));
+        // Combine photometric occlusion with Forward-Backward flow consistency (|vf - vk|).
+        // When a foreground character/object covers or uncovers background, vf and vk diverge ->
+        // falling back cleanly to the better-matched nearest frame eliminates double-outline ghosting!
+        const float colorOcc = smoothstep(u.errLow, u.errHigh, min(e1, e2));
+        const float fbDivergence = length(vf - vk);
+        const float fbOcc = smoothstep(4.5, 18.0, fbDivergence);
+        const float occlusion = max(colorOcc, fbOcc * 0.88);
         const bool firstBetter = e1 <= e2;
         const float3 nearSample = t < 0.5 ? (firstBetter ? a1 : a2) : (firstBetter ? b1 : b2);
         c = mix(c, nearSample, occlusion);
@@ -187,8 +203,8 @@ fragment float4 pushfps_fragment(VertexOut in [[stage_in]],
         }
         if (hudProtect > 0.001) {
             const float3 held = (t < 0.5)
-                ? sampleFrameCAS(texA_Y, texA_CbCr, linearClamp, uv, invSize, isNv12, u.sharpness)
-                : sampleFrameCAS(texB_Y, texB_CbCr, linearClamp, uv, invSize, isNv12, u.sharpness);
+                ? sampleFrameCAS(texA_Y, texA_CbCr, linearClamp, uv, invSize, colorMode, u.sharpness)
+                : sampleFrameCAS(texB_Y, texB_CbCr, linearClamp, uv, invSize, colorMode, u.sharpness);
             c = mix(c, held, hudProtect);
         }
         color = c;
