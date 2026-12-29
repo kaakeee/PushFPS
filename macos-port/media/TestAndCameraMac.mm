@@ -243,22 +243,13 @@ AVCaptureDevice* findMatchingHdmiAudioDevice(AVCaptureDevice* videoDev) {
     return best;
 }
 
-bool isMacroSiliconMs2109(AVCaptureDevice* dev) {
-    if (!dev) return false;
-    NSString* uid = dev.uniqueID ?: @"";
-    NSString* model = dev.modelID ?: @"";
-    if ([uid rangeOfString:@"534d2109" options:NSCaseInsensitiveSearch].location != NSNotFound) {
-        return true;
-    }
-    if ([model rangeOfString:@"VendorID_21325" options:NSCaseInsensitiveSearch].location != NSNotFound &&
-        [model rangeOfString:@"ProductID_8457" options:NSCaseInsensitiveSearch].location != NSNotFound) {
-        return true;
-    }
-    return false;
-}
+struct CaptureFormatChoice {
+    AVCaptureDeviceFormat* fmt = nil;
+    CMTime dur = kCMTimeInvalid;
+};
 
-CMTime selectOptimalCaptureFormat(AVCaptureDevice* dev) {
-    const bool isMs2109 = isMacroSiliconMs2109(dev);
+CaptureFormatChoice selectOptimalCaptureFormat(AVCaptureDevice* dev) {
+    CaptureFormatChoice choice;
     AVCaptureDeviceFormat* bestFmt = nil;
     AVFrameRateRange* bestRange = nil;
     double bestScore = -1.0;
@@ -267,9 +258,9 @@ CMTime selectOptimalCaptureFormat(AVCaptureDevice* dev) {
         CMFormatDescriptionRef desc = f.formatDescription;
         const CMVideoDimensions dim = CMVideoFormatDescriptionGetDimensions(desc);
         if (dim.width < 640 || dim.height < 480 || dim.width > 3840 || dim.height > 2160) continue;
-        // Prefer standard 16:9 console resolutions (1920x1080, 2560x1440, 3840x2160, 1280x720)
         const double aspect = double(dim.width) / double(std::max(1, dim.height));
         const bool is16by9 = std::fabs(aspect - (16.0 / 9.0)) < 0.05;
+        const bool is1080p = (dim.width == 1920 && dim.height == 1080);
 
         const FourCharCode sub = CMFormatDescriptionGetMediaSubType(desc);
         const bool isNv12 = (sub == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
@@ -277,22 +268,19 @@ CMTime selectOptimalCaptureFormat(AVCaptureDevice* dev) {
 
         for (AVFrameRateRange* r in f.videoSupportedFrameRateRanges) {
             const double maxFps = std::min(120.0, r.maxFrameRate);
-            if (maxFps < 29.0) continue;
+            if (maxFps < 24.0) continue;
 
-            // MacroSilicon MS2109 (USB 2.0, 0x534D:0x2109) advertises a bogus 60.00024 Hz range at 1080p
-            // that causes its firmware to throttle down to 25.0 Hz. Force its native 30.0 Hz range instead.
-            if (isMs2109 && dim.height >= 1080 && maxFps > 31.0) continue;
-
+            // Lock to clean 1920x1080 @ 30 Hz NV12 (uncompressed on USB3 MS2130/MS2131,
+            // native 30 Hz on USB2 MS2109) so AVCaptureSession never jumps to 4K@18Hz or 2048x1152.
+            const bool is30Hz = (maxFps >= 29.5 && maxFps <= 30.5);
             double score = 0.0;
-            if (isMs2109) {
-                if (maxFps >= 29.5 && maxFps <= 30.5) score += 120000.0;
-            } else {
-                if (maxFps >= 59.0) score += 100000.0;
-            }
+            if (is1080p) score += 200000.0;
+            if (is30Hz) score += 120000.0;
             if (is16by9) score += 40000.0;
             if (isNv12) score += 20000.0;
-            // Prefer 1080p / 1440p / 4K
-            score += double(dim.height) * 10.0 + maxFps;
+            // Avoid oversized >1080p modes (e.g. 2048x1152 / 3840x2160@18Hz) when 1080p30 is available
+            if (dim.height > 1080) score -= 80000.0;
+            score += double(std::min<int32_t>(dim.height, 1080)) * 10.0;
             if (score > bestScore) {
                 bestScore = score;
                 bestFmt = f;
@@ -302,12 +290,13 @@ CMTime selectOptimalCaptureFormat(AVCaptureDevice* dev) {
     }
 
     if (bestFmt && bestRange) {
+        choice.fmt = bestFmt;
+        choice.dur = bestRange.minFrameDuration;
         NSError* lockErr = nil;
         if ([dev lockForConfiguration:&lockErr]) {
-            dev.activeFormat = bestFmt;
-            const CMTime targetDur = bestRange.minFrameDuration;
-            dev.activeVideoMinFrameDuration = targetDur;
-            dev.activeVideoMaxFrameDuration = targetDur;
+            dev.activeFormat = choice.fmt;
+            dev.activeVideoMinFrameDuration = choice.dur;
+            dev.activeVideoMaxFrameDuration = choice.dur;
             [dev unlockForConfiguration];
 
             const CMVideoDimensions d = CMVideoFormatDescriptionGetDimensions(bestFmt.formatDescription);
@@ -316,18 +305,16 @@ CMTime selectOptimalCaptureFormat(AVCaptureDevice* dev) {
                 char((sub >> 24) & 0xFF), char((sub >> 16) & 0xFF),
                 char((sub >> 8) & 0xFF), char(sub & 0xFF), 0
             };
-            const double appliedFps = (targetDur.value > 0 && targetDur.timescale > 0)
-                ? (double(targetDur.timescale) / double(targetDur.value))
+            const double appliedFps = (choice.dur.value > 0 && choice.dur.timescale > 0)
+                ? (double(choice.dur.timescale) / double(choice.dur.value))
                 : bestRange.maxFrameRate;
             veyra::log::info("hdmi-capture", std::string("Configured ") +
                              (dev.localizedName ? dev.localizedName.UTF8String : "Capture Card") +
-                             (isMs2109 ? " [MS2109 30Hz lock]" : "") +
-                             " -> " + std::to_string(d.width) + "x" + std::to_string(d.height) +
+                             " [1080p30 lock] -> " + std::to_string(d.width) + "x" + std::to_string(d.height) +
                              " fourcc=" + fcc + " @ " + std::to_string(appliedFps).substr(0, 5) + " Hz");
-            return targetDur;
         }
     }
-    return kCMTimeInvalid;
+    return choice;
 }
 
 } // namespace
@@ -440,6 +427,11 @@ bool LocalSourcesMac::startCamera(const std::string& uniqueId) {
         AVCaptureSession* session = [[AVCaptureSession alloc] init];
         [session beginConfiguration];
 
+        // Prevent AVCaptureSessionPresetHigh (macOS default) from overriding activeFormat to 3840x2160@18Hz!
+        if ([session canSetSessionPreset:AVCaptureSessionPreset1920x1080]) {
+            session.sessionPreset = AVCaptureSessionPreset1920x1080;
+        }
+
         NSError* err = nil;
         AVCaptureDeviceInput* input = [AVCaptureDeviceInput deviceInputWithDevice:dev error:&err];
         if (!input || err || ![session canAddInput:input]) {
@@ -450,8 +442,9 @@ bool LocalSourcesMac::startCamera(const std::string& uniqueId) {
         }
         [session addInput:input];
 
-        // Lock optimal NV12 (420v) format & frame duration AFTER adding input so AVCaptureSession preset never overrides it!
-        const CMTime lockedDur = selectOptimalCaptureFormat(dev);
+        // Lock 1920x1080 @ 30 Hz NV12 (420v) format & frame duration
+        const CaptureFormatChoice choice = selectOptimalCaptureFormat(dev);
+        const CMTime lockedDur = choice.dur;
 
         AVCaptureVideoDataOutput* output = [[AVCaptureVideoDataOutput alloc] init];
         output.alwaysDiscardsLateVideoFrames = YES;
@@ -523,23 +516,25 @@ bool LocalSourcesMac::startCamera(const std::string& uniqueId) {
         }
         impl_->isRunning = true;
         [session startRunning];
-        if (CMTIME_IS_VALID(lockedDur)) {
-            const CMTime curDur = dev.activeVideoMinFrameDuration;
-            if (CMTimeCompare(curDur, lockedDur) != 0) {
-                NSError* relockErr = nil;
-                if ([dev lockForConfiguration:&relockErr]) {
-                    dev.activeVideoMinFrameDuration = lockedDur;
-                    dev.activeVideoMaxFrameDuration = lockedDur;
-                    [dev unlockForConfiguration];
+        if (choice.fmt && CMTIME_IS_VALID(lockedDur)) {
+            NSError* relockErr = nil;
+            if ([dev lockForConfiguration:&relockErr]) {
+                if (dev.activeFormat != choice.fmt) {
+                    dev.activeFormat = choice.fmt;
                 }
+                dev.activeVideoMinFrameDuration = lockedDur;
+                dev.activeVideoMaxFrameDuration = lockedDur;
+                [dev unlockForConfiguration];
             }
+            const CMVideoDimensions finalDim = CMVideoFormatDescriptionGetDimensions(dev.activeFormat.formatDescription);
             const CMTime finalDur = dev.activeVideoMinFrameDuration;
             const double finalHz = (finalDur.value > 0 && finalDur.timescale > 0)
                 ? (double(finalDur.timescale) / double(finalDur.value))
                 : 0.0;
             veyra::log::info("hdmi-capture", std::string("HDMI capture active on ") +
                              (dev.localizedName ? dev.localizedName.UTF8String : uniqueId) +
-                             " (activeMinDur=" + std::to_string(finalHz).substr(0, 5) + " Hz)");
+                             " (" + std::to_string(finalDim.width) + "x" + std::to_string(finalDim.height) +
+                             " @ " + std::to_string(finalHz).substr(0, 5) + " Hz)");
         } else {
             veyra::log::info("hdmi-capture", std::string("HDMI capture active on ") +
                              (dev.localizedName ? dev.localizedName.UTF8String : uniqueId));
