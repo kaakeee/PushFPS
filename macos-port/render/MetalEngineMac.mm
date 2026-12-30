@@ -754,7 +754,7 @@ struct MetalEngineMac::Impl {
             const double requestedTarget = (cfg.targetFps > 0.0) ? cfg.targetFps : std::max(60.0, curDisplayHz);
             const double effectiveTarget = forceInterpEnv
                 ? std::max(120.0, requestedTarget)
-                : std::min(requestedTarget, std::max(60.0, curDisplayHz + 2.0));
+                : ((cfg.targetFps >= 115.0) ? cfg.targetFps : std::min(requestedTarget, std::max(60.0, curDisplayHz + 2.0)));
             const double measuredContentFps = (contentIntervalNs > 1e6) ? (1e9 / contentIntervalNs) : 0.0;
             if (forceInterpEnv) {
                 autoPassthrough = false;

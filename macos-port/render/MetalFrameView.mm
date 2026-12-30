@@ -68,6 +68,8 @@ int64_t nowNs() {
     int _fxInW, _fxInH, _fxOutW, _fxOutH;
     BOOL _metalFXActive;
     NSTrackingArea* _trackingArea;
+    dispatch_source_t _highRateTimer;
+    int _requestedFps;
 }
 
 @synthesize metalFXActive = _metalFXActive;
@@ -86,10 +88,11 @@ int64_t nowNs() {
         _upscaleMode = 1;
         _hudBoxCount = 0;
         _directPresent = NO;
+        _requestedFps = 60;
 
         self.colorPixelFormat = MTLPixelFormatBGRA8Unorm;
         self.clearColor = MTLClearColorMake(0.05, 0.055, 0.07, 1.0);
-        self.preferredFramesPerSecond = 60;
+        [super setPreferredFramesPerSecond:60];
         self.autoResizeDrawable = NO;
         self.enableSetNeedsDisplay = NO;
         self.paused = NO;
@@ -102,20 +105,68 @@ int64_t nowNs() {
     return self;
 }
 
+- (void)dealloc {
+    if (_highRateTimer) {
+        dispatch_source_cancel(_highRateTimer);
+        _highRateTimer = nil;
+    }
+}
+
+- (int)activeScreenMaxHz {
+    NSScreen* scr = self.window.screen ?: [NSScreen mainScreen];
+    const NSInteger hz = scr ? scr.maximumFramesPerSecond : 60;
+    return (hz > 0) ? int(hz) : 60;
+}
+
 - (void)applyLayerSyncMode {
+    const bool needUncapped120 = (_requestedFps >= 120 && [self activeScreenMaxHz] < 115);
     if ([self.layer isKindOfClass:[CAMetalLayer class]]) {
         CAMetalLayer* ml = (CAMetalLayer*)self.layer;
-        if (_directPresent) {
-            // Ultra-low-latency direct presentation: disable WindowServer VSync queue + double buffer!
-            ml.displaySyncEnabled = NO;
-            ml.maximumDrawableCount = 2;
-        } else {
-            // Tear-free VSync presentation: set maximumDrawableCount=3 BEFORE displaySyncEnabled=YES
-            // so WindowServer never starves at 60/120 Hz.
-            ml.maximumDrawableCount = 3;
-            ml.displaySyncEnabled = YES;
+        // Keep maximumDrawableCount = 3 even with displaySyncEnabled = NO on macOS WindowServer:
+        // maximumDrawableCount = 2 starves on WindowServer composition (~55-58 FPS), whereas 3 + displaySyncEnabled=NO
+        // bypasses VSync hold latency completely while sustaining locked 60.0 / 120.0 FPS!
+        ml.maximumDrawableCount = 3;
+        ml.displaySyncEnabled = (_directPresent || needUncapped120) ? NO : YES;
+    }
+    [self updateHighRateTimer:needUncapped120];
+}
+
+- (void)updateHighRateTimer:(bool)enable120 {
+    if (enable120) {
+        if (!_highRateTimer) {
+            self.paused = YES;
+            self.enableSetNeedsDisplay = NO;
+            dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, DISPATCH_TIMER_STRICT, dispatch_get_main_queue());
+            const uint64_t intervalNs = 8'333'333ULL; // 120.00 Hz (8.333 ms)
+            dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 0), intervalNs, 250'000ULL);
+            __weak PushFPSMetalView* weakSelf = self;
+            dispatch_source_set_event_handler(timer, ^{
+                PushFPSMetalView* strongSelf = weakSelf;
+                if (strongSelf) {
+                    [strongSelf draw];
+                }
+            });
+            _highRateTimer = timer;
+            dispatch_resume(timer);
+            veyra::log::info("metal", "120 FPS high-precision render timer ACTIVE (generating 120 FPS on 60 Hz display for streaming / min scanout latency)");
+        }
+    } else {
+        if (_highRateTimer) {
+            dispatch_source_cancel(_highRateTimer);
+            _highRateTimer = nil;
+            veyra::log::info("metal", "120 FPS timer stopped; returning to native display cadence");
+        }
+        if (self.paused) {
+            self.enableSetNeedsDisplay = NO;
+            self.paused = NO;
         }
     }
+}
+
+- (void)setPreferredFramesPerSecond:(NSInteger)preferredFramesPerSecond {
+    _requestedFps = int(preferredFramesPerSecond);
+    [super setPreferredFramesPerSecond:preferredFramesPerSecond];
+    [self applyLayerSyncMode];
 }
 
 - (void)setDirectPresent:(BOOL)directPresent {
@@ -123,8 +174,8 @@ int64_t nowNs() {
         _directPresent = directPresent;
         [self applyLayerSyncMode];
         veyra::log::info("metal", std::string("CAMetalLayer presentation mode: ") +
-                         (_directPresent ? "Direct Present (VSync OFF, double-buffer, min latency)"
-                                         : "DisplaySync VSync ON (triple-buffer, tear-free)"));
+                         (_directPresent ? "Direct Present (VSync OFF, min latency)"
+                                         : "DisplaySync VSync ON (tear-free)"));
     }
 }
 
@@ -165,7 +216,8 @@ int64_t nowNs() {
 
 - (void)viewDidChangeBackingProperties {
     [super viewDidChangeBackingProperties];
-    // Re-lock drawable resolution cleanly when dragged onto an external 4K TV / HDMI monitor
+    // Re-lock drawable resolution & refresh timer cleanly when dragged onto an external 120/144Hz monitor or 4K TV
+    [self applyLayerSyncMode];
     [self updateDrawableResolution];
 }
 

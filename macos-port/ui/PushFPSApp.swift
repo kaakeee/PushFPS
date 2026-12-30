@@ -515,6 +515,10 @@ struct MetalCanvasView: NSViewRepresentable {
         view.upscaleMode = Int32(vm.upscaleMode)
         view.showHudOutline = vm.showHudOutline
         view.directPresent = vm.directPresent
+        let wantFps = (vm.targetMode == 2 || vm.targetMode == 3) ? max(120, vm.screenMaxHz) : 60
+        if view.preferredFramesPerSecond != wantFps {
+            view.preferredFramesPerSecond = wantFps
+        }
     }
 }
 
@@ -1410,6 +1414,10 @@ struct PlayerScreen: View {
             }
             Text(String(format: "Juego: %.1f FPS  →  Salida: %.1f FPS  (Señal %.0f Hz)", s.contentFps, s.outputFps, s.transportFps))
             Text(String(format: "Motor Metal: %.2f ms mov · %.1f ms latencia · Pantalla %d Hz", s.estimateMs, s.latencyMs, vm.screenMaxHz))
+            if vm.targetMode == 2 && vm.screenMaxHz < 115 {
+                Text("120 FPS activo (4× para OBS / menor lag) · Tu pantalla actual es de \(vm.screenMaxHz) Hz físicos")
+                    .foregroundColor(PushTheme.warn)
+            }
             if s.sourceKind == "xbox" {
                 Text(String(format: "Xbox Red: %.1f ms RTT · %.1f Mbps · Decode %.1f ms · Err %llu%@",
                             s.rttMs, s.videoMbps, s.decodeMs, s.decodeErrors,
