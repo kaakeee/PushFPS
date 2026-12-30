@@ -249,8 +249,19 @@ struct CaptureFormatChoice {
 };
 
 CaptureFormatChoice selectOptimalCaptureFormat(AVCaptureDevice* dev, int preferredMode) {
-    // preferredMode: 0 = 1080p 30 Hz, 1 = 2K (2560x1440) 30 Hz (falls back to 1080p 30 Hz if unsupported)
-    const bool want1440p = (preferredMode >= 1);
+    // preferredMode:
+    //   0 = 1080p 30 Hz
+    //   1 = 2K (2560x1440) 30 Hz
+    //   2 = 1080p 60 Hz
+    //   3 = 2K (2560x1440) 60 Hz (gracefully falls back to 2K 30 Hz if card caps 1440p at 30 Hz)
+    const bool want1440p = (preferredMode == 1 || preferredMode == 3);
+    const bool want60Hz  = (preferredMode == 2 || preferredMode == 3);
+    NSString* uid = dev.uniqueID ?: @"";
+    NSString* model = dev.modelID ?: @"";
+    const bool isMs2109 = ([uid rangeOfString:@"534d2109" options:NSCaseInsensitiveSearch].location != NSNotFound) ||
+                          ([model rangeOfString:@"VendorID_21325" options:NSCaseInsensitiveSearch].location != NSNotFound &&
+                           [model rangeOfString:@"ProductID_8457" options:NSCaseInsensitiveSearch].location != NSNotFound);
+
     CaptureFormatChoice choice;
     AVCaptureDeviceFormat* bestFmt = nil;
     AVFrameRateRange* bestRange = nil;
@@ -271,9 +282,12 @@ CaptureFormatChoice selectOptimalCaptureFormat(AVCaptureDevice* dev, int preferr
         for (AVFrameRateRange* r in f.videoSupportedFrameRateRanges) {
             const double maxFps = std::min(120.0, r.maxFrameRate);
             if (maxFps < 24.0) continue;
+            // MS2109 USB 2.0 bogus 60.00024 Hz descriptor throttles to 25 Hz -> skip >31 Hz on MS2109
+            if (isMs2109 && dim.height >= 1080 && maxFps > 31.0) continue;
 
             const bool is1440p = (dim.width == 2560 && dim.height == 1440);
             const bool is30Hz = (maxFps >= 29.5 && maxFps <= 30.5);
+            const bool is60Hz = (maxFps >= 59.0 && maxFps <= 61.0);
             double score = 0.0;
             if (want1440p) {
                 if (is1440p) score += 260000.0;
@@ -283,7 +297,12 @@ CaptureFormatChoice selectOptimalCaptureFormat(AVCaptureDevice* dev, int preferr
                 if (is1080p) score += 260000.0;
                 if (dim.height > 1080) score -= 120000.0;
             }
-            if (is30Hz) score += 120000.0;
+            if (want60Hz) {
+                if (is60Hz) score += 140000.0;
+                else if (is30Hz) score += 90000.0;
+            } else {
+                if (is30Hz) score += 140000.0;
+            }
             if (is16by9) score += 40000.0;
             if (isNv12) score += 20000.0;
             const int32_t capH = want1440p ? 1440 : 1080;
@@ -578,7 +597,7 @@ bool LocalSourcesMac::startCamera(const std::string& uniqueId) {
 
 void LocalSourcesMac::setPreferredCaptureMode(int mode) {
     std::lock_guard lock(impl_->mutex);
-    impl_->preferredCaptureMode = std::clamp(mode, 0, 1);
+    impl_->preferredCaptureMode = std::clamp(mode, 0, 3);
 }
 
 int LocalSourcesMac::preferredCaptureMode() const {

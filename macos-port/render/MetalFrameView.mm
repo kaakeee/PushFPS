@@ -464,9 +464,9 @@ int64_t nowNs() {
             // Draw HUD debug outline in final presentation pass so line thickness is crisp in 4K
             u.showHudOutline = (!useMetalFX && _showHudOutline) ? 1.0f : 0.0f;
             u.isNv12 = isNv12 ? float(std::max(1, keepA->nv12ColorMode)) : 0.0f;
-            // When MetalFX upscaling runs, feed clean un-ringed pixels into MetalFX and apply CAS + v4.9 Deband after MetalFX!
+            // In raw Directo mode (no interpolation, no MetalFX, no CAS), keep deband=0 for pure untouched signal
             u.sharpness = useMetalFX ? 0.0f : _sharpness;
-            u.deband = useMetalFX ? 0.0f : 2.0f;
+            u.deband = (useMetalFX || (!interpolating && _sharpness <= 0.001f)) ? 0.0f : 2.0f;
             for (int i = 0; i < 4; ++i) u.hudBoxes[i] = hudBoxes[i];
 
             if (useMetalFX) {

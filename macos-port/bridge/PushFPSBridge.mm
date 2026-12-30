@@ -249,7 +249,7 @@ bool setAwdlInterfaceUpNonInteractive(bool up) {
     _audioTrimMs = std::clamp(parseInt(ini, "audioTrimMs", 0), -250, 250);
     _fillMode = std::clamp(parseInt(ini, "fillMode", 0), 0, 2);
     _upscaleMode = std::clamp(parseInt(ini, "upscaleMode", 1), 0, 2);
-    _hdmiCaptureMode = std::clamp(parseInt(ini, "hdmiCaptureMode", 1), 0, 1);
+    _hdmiCaptureMode = std::clamp(parseInt(ini, "hdmiCaptureMode", 1), 0, 3);
     auto it = ini.find("presetId");
     if (it != ini.end() && !it->second.empty()) {
         _presetId = [NSString stringWithUTF8String:it->second.c_str()];
@@ -403,7 +403,7 @@ bool setAwdlInterfaceUpNonInteractive(bool up) {
     [self saveConfig];
 }
 - (void)setHdmiCaptureMode:(int)m {
-    const int clamped = std::clamp(m, 0, 1);
+    const int clamped = std::clamp(m, 0, 3);
     if (_hdmiCaptureMode == clamped) return;
     _hdmiCaptureMode = clamped;
     if (_local) {

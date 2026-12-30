@@ -589,18 +589,25 @@ final class PushFPSViewModel: ObservableObject {
         let hasRife = snapshot.pushFlowAvailable
         var list: [BenchmarkProfile] = []
         if hasExternal {
-            list.append(BenchmarkProfile(id: "direct_2k_4k", name: "Directo (Off) · 2K → 4K MetalFX", inputLabel: "HDMI 2K 30Hz", outputLabel: "4K MetalFX", targetMode: 0, fgBackend: 0, quality: 1, hdmiCaptureMode: 1, upscaleMode: 2, directPresent: false))
-            list.append(BenchmarkProfile(id: "metal16_1080_2k", name: "Metal 16×16 · 1080p → 2K · 60 FPS", inputLabel: "HDMI 1080p 30Hz", outputLabel: "2K MetalFX", targetMode: 1, fgBackend: 0, quality: 0, hdmiCaptureMode: 0, upscaleMode: 1, directPresent: false))
-            list.append(BenchmarkProfile(id: "metal16_1080_4k", name: "Metal 16×16 · 1080p → 4K · 60 FPS", inputLabel: "HDMI 1080p 30Hz", outputLabel: "4K MetalFX", targetMode: 1, fgBackend: 0, quality: 0, hdmiCaptureMode: 0, upscaleMode: 2, directPresent: false))
-            list.append(BenchmarkProfile(id: "metal8_1080_4k", name: "Metal 8×8 Ultra · 1080p → 4K · 60 FPS", inputLabel: "HDMI 1080p 30Hz", outputLabel: "4K MetalFX", targetMode: 1, fgBackend: 0, quality: 1, hdmiCaptureMode: 0, upscaleMode: 2, directPresent: false))
-            list.append(BenchmarkProfile(id: "metal8_2k_4k", name: "Metal 8×8 Ultra · 2K → 4K · 60 FPS", inputLabel: "HDMI 2K 30Hz", outputLabel: "4K MetalFX", targetMode: 1, fgBackend: 0, quality: 1, hdmiCaptureMode: 1, upscaleMode: 2, directPresent: false))
-            list.append(BenchmarkProfile(id: "metal8_2k_4k_vsyncoff", name: "Metal 8×8 Ultra · 2K → 4K · VSync Off", inputLabel: "HDMI 2K 30Hz", outputLabel: "4K VSync Off", targetMode: 1, fgBackend: 0, quality: 1, hdmiCaptureMode: 1, upscaleMode: 2, directPresent: true))
+            // 4 raw Directo (sin filtros, sin interpolación, sin MetalFX) base capture modes:
+            list.append(BenchmarkProfile(id: "base_1080p30", name: "Base Directo · 1080p 30Hz (sin filtros)", inputLabel: "HDMI 1080p 30Hz", outputLabel: "Nativo 1080p", targetMode: 0, fgBackend: 0, quality: 0, hdmiCaptureMode: 0, upscaleMode: 0, directPresent: false))
+            list.append(BenchmarkProfile(id: "base_1080p60", name: "Base Directo · 1080p 60Hz (sin filtros)", inputLabel: "HDMI 1080p 60Hz", outputLabel: "Nativo 1080p", targetMode: 0, fgBackend: 0, quality: 0, hdmiCaptureMode: 2, upscaleMode: 0, directPresent: false))
+            list.append(BenchmarkProfile(id: "base_2k30", name: "Base Directo · 2K 30Hz (sin filtros)", inputLabel: "HDMI 2K 30Hz", outputLabel: "Nativo 2K", targetMode: 0, fgBackend: 0, quality: 0, hdmiCaptureMode: 1, upscaleMode: 1, directPresent: false))
+            list.append(BenchmarkProfile(id: "base_2k60", name: "Base Directo · 2K 60Hz (sin filtros)", inputLabel: "HDMI 2K 60Hz", outputLabel: "Nativo 2K", targetMode: 0, fgBackend: 0, quality: 0, hdmiCaptureMode: 3, upscaleMode: 1, directPresent: false))
+
+            // Processed combinations (Metal 16x16 / 8x8 Ultra, VSync Off, PushFlow IA RIFE, MetalFX 2K/4K):
+            list.append(BenchmarkProfile(id: "metal16_1080_2k", name: "Metal 16×16 · 1080p 30Hz → 2K · 60 FPS", inputLabel: "HDMI 1080p 30Hz", outputLabel: "2K MetalFX", targetMode: 1, fgBackend: 0, quality: 0, hdmiCaptureMode: 0, upscaleMode: 1, directPresent: false))
+            list.append(BenchmarkProfile(id: "metal16_1080_4k", name: "Metal 16×16 · 1080p 30Hz → 4K · 60 FPS", inputLabel: "HDMI 1080p 30Hz", outputLabel: "4K MetalFX", targetMode: 1, fgBackend: 0, quality: 0, hdmiCaptureMode: 0, upscaleMode: 2, directPresent: false))
+            list.append(BenchmarkProfile(id: "metal8_1080_4k", name: "Metal 8×8 Ultra · 1080p 30Hz → 4K · 60 FPS", inputLabel: "HDMI 1080p 30Hz", outputLabel: "4K MetalFX", targetMode: 1, fgBackend: 0, quality: 1, hdmiCaptureMode: 0, upscaleMode: 2, directPresent: false))
+            list.append(BenchmarkProfile(id: "metal8_1080p60_4k", name: "Metal 8×8 Ultra · 1080p 60Hz → 4K · 60 FPS", inputLabel: "HDMI 1080p 60Hz", outputLabel: "4K MetalFX", targetMode: 1, fgBackend: 0, quality: 1, hdmiCaptureMode: 2, upscaleMode: 2, directPresent: false))
+            list.append(BenchmarkProfile(id: "metal8_2k_4k", name: "Metal 8×8 Ultra · 2K 30Hz → 4K · 60 FPS", inputLabel: "HDMI 2K 30Hz", outputLabel: "4K MetalFX", targetMode: 1, fgBackend: 0, quality: 1, hdmiCaptureMode: 1, upscaleMode: 2, directPresent: false))
+            list.append(BenchmarkProfile(id: "metal8_2k_4k_vsyncoff", name: "Metal 8×8 Ultra · 2K 30Hz → 4K · VSync Off", inputLabel: "HDMI 2K 30Hz", outputLabel: "4K VSync Off", targetMode: 1, fgBackend: 0, quality: 1, hdmiCaptureMode: 1, upscaleMode: 2, directPresent: true))
             if hasRife {
-                list.append(BenchmarkProfile(id: "rife_1080_4k", name: "PushFlow IA (RIFE ANE) · 1080p → 4K", inputLabel: "HDMI 1080p 30Hz", outputLabel: "4K MetalFX", targetMode: 1, fgBackend: 1, quality: 1, hdmiCaptureMode: 0, upscaleMode: 2, directPresent: false))
-                list.append(BenchmarkProfile(id: "rife_2k_4k", name: "PushFlow IA (RIFE ANE) · 2K → 4K", inputLabel: "HDMI 2K 30Hz", outputLabel: "4K MetalFX", targetMode: 1, fgBackend: 1, quality: 1, hdmiCaptureMode: 1, upscaleMode: 2, directPresent: false))
+                list.append(BenchmarkProfile(id: "rife_1080_4k", name: "PushFlow IA (RIFE ANE) · 1080p 30Hz → 4K", inputLabel: "HDMI 1080p 30Hz", outputLabel: "4K MetalFX", targetMode: 1, fgBackend: 1, quality: 1, hdmiCaptureMode: 0, upscaleMode: 2, directPresent: false))
+                list.append(BenchmarkProfile(id: "rife_2k_4k", name: "PushFlow IA (RIFE ANE) · 2K 30Hz → 4K", inputLabel: "HDMI 2K 30Hz", outputLabel: "4K MetalFX", targetMode: 1, fgBackend: 1, quality: 1, hdmiCaptureMode: 1, upscaleMode: 2, directPresent: false))
             }
         } else {
-            list.append(BenchmarkProfile(id: "test_direct_4k", name: "Directo (Off) · Test → 4K MetalFX", inputLabel: "Test 720p 30Hz", outputLabel: "4K MetalFX", targetMode: 0, fgBackend: 0, quality: 1, hdmiCaptureMode: 0, upscaleMode: 2, directPresent: false))
+            list.append(BenchmarkProfile(id: "test_direct_raw", name: "Base Directo · Test 720p (sin filtros)", inputLabel: "Test 720p 30Hz", outputLabel: "Nativo", targetMode: 0, fgBackend: 0, quality: 0, hdmiCaptureMode: 0, upscaleMode: 0, directPresent: false))
             list.append(BenchmarkProfile(id: "test_metal16_2k", name: "Metal 16×16 · Test → 2K · 60 FPS", inputLabel: "Test 720p 30Hz", outputLabel: "2K MetalFX", targetMode: 1, fgBackend: 0, quality: 0, hdmiCaptureMode: 0, upscaleMode: 1, directPresent: false))
             list.append(BenchmarkProfile(id: "test_metal8_4k", name: "Metal 8×8 Ultra · Test → 4K · 60 FPS", inputLabel: "Test 720p 30Hz", outputLabel: "4K MetalFX", targetMode: 1, fgBackend: 0, quality: 1, hdmiCaptureMode: 0, upscaleMode: 2, directPresent: false))
             list.append(BenchmarkProfile(id: "test_metal8_4k_vsyncoff", name: "Metal 8×8 Ultra · Test → 4K · VSync Off", inputLabel: "Test 720p 30Hz", outputLabel: "4K VSync Off", targetMode: 1, fgBackend: 0, quality: 1, hdmiCaptureMode: 0, upscaleMode: 2, directPresent: true))
@@ -1407,11 +1414,11 @@ struct HomeScreen: View {
                 }
                 if hasExternal {
                     HStack(spacing: 10) {
-                        Text("Resolución de captura HDMI (30 Hz)")
+                        Text("Entrada de capturadora HDMI")
                             .font(.system(size: 12.5, weight: .medium)).foregroundColor(PushTheme.text1)
                         Spacer()
                         PushSegmentedControl(
-                            options: [(0, "1080p 30Hz"), (1, "2K 30Hz")],
+                            options: [(0, "1080p 30"), (2, "1080p 60"), (1, "2K 30"), (3, "2K 60")],
                             selection: Binding(get: { vm.hdmiCaptureMode }, set: { vm.setHdmiCaptureMode($0) }),
                             compact: true
                         )
@@ -1436,7 +1443,7 @@ struct HomeScreen: View {
         let hasExternal = vm.captureDevices.contains(where: { $0.isExternalCapture })
         return SectionCard(
             title: "Benchmark",
-            subtitle: "Prueba automática de 30 s por modo (\(count) combinaciones · ~\(String(format: "%.1f", totalMin)) min): entradas \(hasExternal ? "HDMI 1080p / 2K" : "Test GTA VI"), Metal 16×16 / 8×8, PushFlow IA (RIFE ANE), VSync Off y salidas 2K / 4K MetalFX."
+            subtitle: "Prueba automática de 30 s por modo (\(count) combinaciones · ~\(String(format: "%.1f", totalMin)) min): 4 bases Directo sin filtros (1080p 30/60Hz, 2K 30/60Hz) + Metal 16×16 / 8×8, PushFlow IA (RIFE ANE), VSync Off y 2K / 4K MetalFX."
         ) {
             HStack(spacing: 10) {
                 Button("Ejecutar Benchmark (\(count) modos · 30 s c/u)") {
