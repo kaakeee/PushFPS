@@ -25,6 +25,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) float hudFeatherPx;
 @property (nonatomic, assign) float sharpness;           // 0..0.5 CAS sharpening
 @property (nonatomic, assign) BOOL showHudOutline;
+@property (nonatomic, assign) BOOL directPresent;        // YES = VSync Off + maximumDrawableCount=2 (~10-15 ms lower WindowServer latency)
 @property (nonatomic, readonly) BOOL metalFXActive;      // YES when Apple MetalFX Spatial Super-Resolution is upscaling (e.g. -> 4K TV)
 @property (nonatomic, copy, nullable) void (^onDoubleClick)(void);
 @property (nonatomic, copy, nullable) void (^onToggleStats)(void);

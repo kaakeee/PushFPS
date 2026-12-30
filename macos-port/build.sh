@@ -75,6 +75,7 @@ swiftc -O -parse-as-library -target arm64-apple-macos14.0 \
     -framework Metal \
     -framework MetalFX \
     -framework MetalKit \
+    -framework CoreML \
     -framework QuartzCore \
     -framework VideoToolbox \
     -framework CoreMedia \
@@ -102,6 +103,11 @@ if [ "$HAVE_METALLIB" = "1" ] && [ -f "$BUILD/PushFPS.metallib" ]; then
 fi
 if [ -f "$REPO_ROOT/assets/PushFPS.icns" ]; then
     cp "$REPO_ROOT/assets/PushFPS.icns" "$APP_BUNDLE/Contents/Resources/PushFPS.icns"
+fi
+if [ -n "${PUSHFPS_PUSHFLOW_MLMODELC:-}" ] && [ -d "$PUSHFPS_PUSHFLOW_MLMODELC" ]; then
+    cp -R "$PUSHFPS_PUSHFLOW_MLMODELC" "$APP_BUNDLE/Contents/Resources/PushFlowRifeLite.mlmodelc"
+elif [ -d "$PORT_DIR/resources/PushFlowRifeLite.mlmodelc" ]; then
+    cp -R "$PORT_DIR/resources/PushFlowRifeLite.mlmodelc" "$APP_BUNDLE/Contents/Resources/PushFlowRifeLite.mlmodelc"
 fi
 
 cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'

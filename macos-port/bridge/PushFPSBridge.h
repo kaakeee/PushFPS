@@ -44,6 +44,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) BOOL autoPassthrough;
 @property (nonatomic, assign) BOOL metalGpuActive;
 @property (nonatomic, assign) BOOL metalFXActive;
+@property (nonatomic, assign) BOOL pushFlowAvailable;
+@property (nonatomic, assign) BOOL pushFlowActive;
 @property (nonatomic, assign) BOOL awdlSuppressed;      // YES when awdl0 is currently DOWN (0 ms Handoff/AirDrop pulses)
 @property (nonatomic, assign) BOOL awdlAutoAuthorized;  // YES when one-time sudoers rule is installed for hands-free auto toggle
 @property (nonatomic, assign) BOOL noVideoWarning;
@@ -77,6 +79,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) BOOL lowLatency;
 @property (nonatomic, assign) BOOL autoSuppressAwdl;   // Automatically pause macOS awdl0 (Handoff/AirDrop) while streaming, restore on exit
 @property (nonatomic, assign) int quality;             // 0=Fast, 1=Fine
+@property (nonatomic, assign) int fgBackend;           // 0=Metal Optical 8x8, 1=PushFlow IA (RIFE M4 Neural Engine)
+@property (nonatomic, assign) BOOL directPresent;      // YES = VSync Off + maximumDrawableCount=2 (~10-15 ms lower WindowServer latency)
 @property (nonatomic, assign) BOOL showStats;
 @property (nonatomic, assign) BOOL gamepadEnabled;
 @property (nonatomic, assign) BOOL audioEnabled;

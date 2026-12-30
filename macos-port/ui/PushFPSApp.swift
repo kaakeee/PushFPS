@@ -130,6 +130,8 @@ final class PushFPSViewModel: ObservableObject {
     @Published var autoSuppressAwdl: Bool
     @Published var awdlAuthBusy: Bool = false
     @Published var quality: Int
+    @Published var fgBackend: Int
+    @Published var directPresent: Bool
     @Published var showStats: Bool
     @Published var gamepadEnabled: Bool
     @Published var audioEnabled: Bool
@@ -158,6 +160,8 @@ final class PushFPSViewModel: ObservableObject {
         self.lowLatency = b.lowLatency
         self.autoSuppressAwdl = b.autoSuppressAwdl
         self.quality = Int(b.quality)
+        self.fgBackend = Int(b.fgBackend)
+        self.directPresent = b.directPresent
         self.showStats = b.showStats
         self.gamepadEnabled = b.gamepadEnabled
         self.audioEnabled = b.audioEnabled
@@ -237,6 +241,8 @@ final class PushFPSViewModel: ObservableObject {
     func setTargetMode(_ mode: Int) { targetMode = mode; bridge.targetMode = Int32(mode) }
     func setUpscaleMode(_ mode: Int) { upscaleMode = mode; bridge.upscaleMode = Int32(mode) }
     func setHdmiCaptureMode(_ mode: Int) { hdmiCaptureMode = mode; bridge.hdmiCaptureMode = Int32(mode) }
+    func setFgBackend(_ mode: Int) { fgBackend = mode; bridge.fgBackend = Int32(mode) }
+    func setDirectPresent(_ v: Bool) { directPresent = v; bridge.directPresent = v }
     var upscaleLabel: String {
         switch upscaleMode {
         case 0: return "1080p"
@@ -508,6 +514,7 @@ struct MetalCanvasView: NSViewRepresentable {
         view.fillMode = Int32(vm.fillMode)
         view.upscaleMode = Int32(vm.upscaleMode)
         view.showHudOutline = vm.showHudOutline
+        view.directPresent = vm.directPresent
     }
 }
 
@@ -935,6 +942,23 @@ struct HomeScreen: View {
                           isOn: Binding(get: { vm.pacingRepair }, set: { vm.setPacingRepair($0) }))
 
                 HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Motor de generación de cuadros").font(.system(size: 13, weight: .medium)).foregroundColor(PushTheme.text1)
+                        Text("PushFlow IA usa la red neuronal RIFE v4.25-lite en el Neural Engine del Apple M4 · Metal 8×8 usa flujo óptico GPU")
+                            .font(.system(size: 11.5)).foregroundColor(PushTheme.text3)
+                    }
+                    Spacer()
+                    PushSegmentedControl(
+                        options: [(0, "Metal 8×8"), (1, "PushFlow IA (M4 ANE)")],
+                        selection: Binding(get: { vm.fgBackend }, set: { vm.setFgBackend($0) })
+                    )
+                }
+
+                toggleRow("Presentación directa VSync Off (doble buffer CAMetalLayer)",
+                          hint: "Desactiva la cola VSync de WindowServer (maximumDrawableCount=2) para recortar ~10–15 ms extra de latencia",
+                          isOn: Binding(get: { vm.directPresent }, set: { vm.setDirectPresent($0) }))
+
+                HStack {
                     Text("Precisión de movimiento (Metal)").font(.system(size: 13, weight: .medium)).foregroundColor(PushTheme.text1)
                     Spacer()
                     PushSegmentedControl(
@@ -1228,6 +1252,13 @@ struct PlayerScreen: View {
                     compact: true
                 )
 
+                PushSegmentedControl(
+                    options: [(0, "Metal"), (1, "IA RIFE")],
+                    selection: Binding(get: { vm.fgBackend }, set: { vm.setFgBackend($0) }),
+                    compact: true
+                )
+                .help("Alternar entre Flujo Óptico Metal 8×8 y PushFlow IA (RIFE en Apple M4 Neural Engine)")
+
                 if isHdmi {
                     PushSegmentedControl(
                         options: [(0, "In 1080p"), (1, "In 2K")],
@@ -1245,6 +1276,7 @@ struct PlayerScreen: View {
                 .help("Resolución de salida MetalFX")
 
                 HStack(spacing: 4) {
+                    PushPillToggle(label: "VSync Off", isOn: Binding(get: { vm.directPresent }, set: { vm.setDirectPresent($0) }))
                     PushPillToggle(label: "HUD", isOn: Binding(get: { vm.hudBoxesEnabled }, set: { vm.setHudBoxesEnabled($0) }))
                     if !compact {
                         PushPillToggle(label: "Bordes", isOn: Binding(get: { vm.showHudOutline }, set: { vm.setShowHudOutline($0) }))
@@ -1310,6 +1342,12 @@ struct PlayerScreen: View {
                     Button(fsTitle) { toggleFullscreen() }.buttonStyle(PrimaryButtonStyle())
                 }
                 HStack(spacing: 6) {
+                    PushSegmentedControl(
+                        options: [(0, "Metal"), (1, "IA RIFE")],
+                        selection: Binding(get: { vm.fgBackend }, set: { vm.setFgBackend($0) }),
+                        compact: true
+                    )
+                    PushPillToggle(label: "VSync Off", isOn: Binding(get: { vm.directPresent }, set: { vm.setDirectPresent($0) }))
                     PushPillToggle(label: "HUD", isOn: Binding(get: { vm.hudBoxesEnabled }, set: { vm.setHudBoxesEnabled($0) }))
                     PushPillToggle(label: "Bordes", isOn: Binding(get: { vm.showHudOutline }, set: { vm.setShowHudOutline($0) }))
                     PushPillToggle(label: "Live", isOn: Binding(get: { vm.hudLock }, set: { vm.setHudLock($0) }))
@@ -1351,8 +1389,10 @@ struct PlayerScreen: View {
         let modeBadge: String = {
             if vm.targetMode == 0 { return "Directo 0 ms" }
             if s.autoPassthrough { return "Auto-Passthrough 0 ms" }
-            return s.metalGpuActive ? "Metal GPU" : "CPU"
+            if s.pushFlowActive { return "PushFlow IA (M4 ANE)" }
+            return s.metalGpuActive ? "Metal 8×8 GPU" : "CPU"
         }()
+        let syncBadge = vm.directPresent ? " · VSync Off (2-Buf)" : ""
         return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Text("PushFPS").font(.system(size: 12, weight: .black)).foregroundColor(PushTheme.accent)
@@ -1364,9 +1404,9 @@ struct PlayerScreen: View {
                         .font(.system(size: 10, weight: .bold))
                         .foregroundColor(PushTheme.accent)
                 }
-                Text("· \(modeBadge)")
+                Text("· \(modeBadge)\(syncBadge)")
                     .font(.system(size: 10, weight: .bold))
-                    .foregroundColor(s.autoPassthrough || vm.targetMode == 0 ? PushTheme.accent : PushTheme.text2)
+                    .foregroundColor((s.autoPassthrough || vm.targetMode == 0 || s.pushFlowActive) ? PushTheme.accent : PushTheme.text2)
             }
             Text(String(format: "Juego: %.1f FPS  →  Salida: %.1f FPS  (Señal %.0f Hz)", s.contentFps, s.outputFps, s.transportFps))
             Text(String(format: "Motor Metal: %.2f ms mov · %.1f ms latencia · Pantalla %d Hz", s.estimateMs, s.latencyMs, vm.screenMaxHz))

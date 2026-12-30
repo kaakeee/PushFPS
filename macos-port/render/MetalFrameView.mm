@@ -51,6 +51,7 @@ int64_t nowNs() {
     id<MTLTexture> _blackR8;
     id<MTLTexture> _blackRg8;
     id<MTLTexture> _zeroFlow;
+    id<MTLTexture> _zeroRifeGrids;
     uint64_t _lastPresentedRealId;
 
     std::mutex _engineMutex;
@@ -84,6 +85,7 @@ int64_t nowNs() {
         _fillMode = 0;
         _upscaleMode = 1;
         _hudBoxCount = 0;
+        _directPresent = NO;
 
         self.colorPixelFormat = MTLPixelFormatBGRA8Unorm;
         self.clearColor = MTLClearColorMake(0.05, 0.055, 0.07, 1.0);
@@ -93,17 +95,37 @@ int64_t nowNs() {
         self.paused = NO;
         self.delegate = self;
 
-        // Triple buffering is required on macOS WindowServer with displaySyncEnabled=YES
-        // to sustain a locked 60/120 FPS (maximumDrawableCount=2 halves 60 Hz to ~28 FPS!).
-        if ([self.layer isKindOfClass:[CAMetalLayer class]]) {
-            CAMetalLayer* ml = (CAMetalLayer*)self.layer;
-            ml.maximumDrawableCount = 3;
-            ml.displaySyncEnabled = YES;
-        }
+        [self applyLayerSyncMode];
 
         [self setupMetalPipeline];
     }
     return self;
+}
+
+- (void)applyLayerSyncMode {
+    if ([self.layer isKindOfClass:[CAMetalLayer class]]) {
+        CAMetalLayer* ml = (CAMetalLayer*)self.layer;
+        if (_directPresent) {
+            // Ultra-low-latency direct presentation: disable WindowServer VSync queue + double buffer!
+            ml.displaySyncEnabled = NO;
+            ml.maximumDrawableCount = 2;
+        } else {
+            // Tear-free VSync presentation: set maximumDrawableCount=3 BEFORE displaySyncEnabled=YES
+            // so WindowServer never starves at 60/120 Hz.
+            ml.maximumDrawableCount = 3;
+            ml.displaySyncEnabled = YES;
+        }
+    }
+}
+
+- (void)setDirectPresent:(BOOL)directPresent {
+    if (_directPresent != directPresent) {
+        _directPresent = directPresent;
+        [self applyLayerSyncMode];
+        veyra::log::info("metal", std::string("CAMetalLayer presentation mode: ") +
+                         (_directPresent ? "Direct Present (VSync OFF, double-buffer, min latency)"
+                                         : "DisplaySync VSync ON (triple-buffer, tear-free)"));
+    }
 }
 
 - (void)updateDrawableResolution {
@@ -137,11 +159,7 @@ int64_t nowNs() {
 
 - (void)viewDidMoveToWindow {
     [super viewDidMoveToWindow];
-    if ([self.layer isKindOfClass:[CAMetalLayer class]]) {
-        CAMetalLayer* ml = (CAMetalLayer*)self.layer;
-        ml.maximumDrawableCount = 3;
-        ml.displaySyncEnabled = YES;
-    }
+    [self applyLayerSyncMode];
     [self updateDrawableResolution];
 }
 
@@ -258,10 +276,12 @@ int64_t nowNs() {
     const uint8_t z1 = 0;
     const uint8_t z2[2] = {128, 128};
     const uint16_t zf[2] = {0, 0};
-    _blackRgba = makeDummy(MTLPixelFormatRGBA8Unorm, z4, 4);
-    _blackR8   = makeDummy(MTLPixelFormatR8Unorm, &z1, 1);
-    _blackRg8  = makeDummy(MTLPixelFormatRG8Unorm, z2, 2);
-    _zeroFlow  = makeDummy(MTLPixelFormatRG16Float, zf, 4);
+    const uint16_t zr[4] = {0, 0, 0, 0};
+    _blackRgba     = makeDummy(MTLPixelFormatRGBA8Unorm, z4, 4);
+    _blackR8       = makeDummy(MTLPixelFormatR8Unorm, &z1, 1);
+    _blackRg8      = makeDummy(MTLPixelFormatRG8Unorm, z2, 2);
+    _zeroFlow      = makeDummy(MTLPixelFormatRG16Float, zf, 4);
+    _zeroRifeGrids = makeDummy(MTLPixelFormatRGBA16Float, zr, 8);
 }
 
 - (void)setEngine:(std::shared_ptr<pushfps_mac::MetalEngineMac>)engine {
@@ -321,15 +341,18 @@ int64_t nowNs() {
             keepFields = pick.fields;
 
             const bool isNv12 = pick.a->isNv12;
-            const bool interpolating = pick.generated() && keepB->texY &&
-                                       keepFields && keepFields->flowForward && keepFields->flowBackward;
+            const bool isPushFlow = pick.generated() && keepB->texY && keepFields && keepFields->isPushFlow &&
+                                    keepFields->rifeGrids && keepFields->rifeMask;
+            const bool isOptical = pick.generated() && keepB->texY && keepFields && !keepFields->isPushFlow &&
+                                   keepFields->flowForward && keepFields->flowBackward;
+            const bool interpolating = isPushFlow || isOptical;
 
             id<MTLTexture> aY    = keepA->texY ?: _blackRgba;
             id<MTLTexture> aCbCr = (isNv12 && keepA->texCbCr) ? keepA->texCbCr : _blackRg8;
             id<MTLTexture> bY    = (keepB && keepB->texY) ? keepB->texY : aY;
             id<MTLTexture> bCbCr = (isNv12 && keepB && keepB->texCbCr) ? keepB->texCbCr : aCbCr;
-            id<MTLTexture> tf    = (interpolating && keepFields->flowForward) ? keepFields->flowForward : _zeroFlow;
-            id<MTLTexture> tk    = (interpolating && keepFields->flowBackward) ? keepFields->flowBackward : _zeroFlow;
+            id<MTLTexture> tf    = isPushFlow ? keepFields->rifeGrids : (isOptical ? keepFields->flowForward : _zeroFlow);
+            id<MTLTexture> tk    = isPushFlow ? keepFields->rifeMask  : (isOptical ? keepFields->flowBackward : _zeroFlow);
             id<MTLTexture> tm    = (interpolating && keepFields->hudMask) ? keepFields->hudMask : _blackR8;
             const bool hudOn     = (interpolating && keepFields->hudMask != nil);
 
@@ -362,7 +385,7 @@ int64_t nowNs() {
             u.viewRect = useMetalFX ? simd_make_float4(-1.0f, -1.0f, 1.0f, 1.0f) : viewRect;
             u.srcRect = useMetalFX ? simd_make_float4(0.0f, 0.0f, 1.0f, 1.0f) : srcRect;
             u.phase = pick.t;
-            u.mode = interpolating ? 1.0f : 0.0f;
+            u.mode = isPushFlow ? 2.0f : (isOptical ? 1.0f : 0.0f);
             u.hudMaskOn = hudOn ? 1.0f : 0.0f;
             u.hudBoxCount = float(hudCount);
             u.frameSize = simd_make_float2(fw, fh);

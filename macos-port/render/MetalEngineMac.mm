@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Native Apple Silicon (M4) Metal GPU zero-copy NV12 + compute optical-flow engine.
 #import "MetalEngineMac.h"
+#import <CoreML/CoreML.h>
 #import <Foundation/Foundation.h>
 
 #include "veyra/Log.h"
 
+#include <arm_neon.h>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -44,6 +46,16 @@ struct LumaParams {
     uint32_t pad1;
     uint32_t pad2;
 };
+
+struct RifePackParams {
+    uint32_t padW;
+    uint32_t padH;
+    uint32_t colorMode;
+    uint32_t pad0;
+};
+
+constexpr int kRifeW = 512;
+constexpr int kRifeH = 256;
 
 int64_t nowNs() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -105,7 +117,26 @@ struct MetalEngineMac::Impl {
     id<MTLComputePipelineState> psoFlowRefine = nil;
     id<MTLComputePipelineState> psoFlowSmooth = nil;
     id<MTLComputePipelineState> psoHudLock = nil;
+    id<MTLComputePipelineState> psoPackRife = nil;
+    id<MTLTexture> dummyRg8 = nil;
     bool computeReady = false;
+
+    // PushFlow IA (RIFE v4.25-lite on Apple M4 16-Core Neural Engine via CoreML)
+    MLModel* rifeModel = nil;
+    MLMultiArray* rifeTimestepHalf = nil;
+    dispatch_queue_t neuralQueue = nil;
+    std::atomic<int> neuralInFlight{0};
+    bool pushFlowReady = false;
+    struct RifeSlot {
+        id<MTLBuffer> inBuf = nil;      // [1, 6, 256, 512] float32 unified memory
+        id<MTLBuffer> sadBuf = nil;     // 4 x uint32 L2 scene-cut SAD
+        id<MTLTexture> gridsTex = nil;  // RGBA16Float 512x256 (MTLStorageModeShared)
+        id<MTLTexture> maskTex = nil;   // R16Float    512x256 (MTLStorageModeShared)
+    };
+    std::vector<RifeSlot> rifeRing;
+    size_t rifeIdx = 0;
+    std::vector<__fp16> rifeGridsScratch;
+    std::vector<__fp16> rifeMaskScratch;
 
     // Reusable GPU scratch buffers & ping-pong Live HUD Lock state (owned by push thread)
     id<MTLBuffer> dedupBuf = nil;     // 3 x uint32
@@ -235,8 +266,14 @@ struct MetalEngineMac::Impl {
         psoFlowRefine = loadPso(@"pushfps_flow_refine");
         psoFlowSmooth = loadPso(@"pushfps_flow_smooth");
         psoHudLock    = loadPso(@"pushfps_hud_lock");
+        psoPackRife   = loadPso(@"pushfps_pack_rife_pair");
 
         dedupBuf = [device newBufferWithLength:sizeof(uint32_t) * 4 options:MTLResourceStorageModeShared];
+        dummyRg8 = makeTexture(device, MTLPixelFormatRG8Unorm, 1, 1, MTLTextureUsageShaderRead, MTLStorageModeShared);
+        if (dummyRg8) {
+            const uint8_t z2[2] = {128, 128};
+            [dummyRg8 replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:z2 bytesPerRow:2];
+        }
         if (const char* fi = std::getenv("PUSHFPS_FORCE_INTERP"); fi && fi[0] == '1') {
             forceInterpEnv = true;
         }
@@ -245,8 +282,77 @@ struct MetalEngineMac::Impl {
                         psoFlowCoarse && psoFlowRefine && psoFlowSmooth && psoHudLock &&
                         dedupBuf);
 
+        // Initialize PushFlow IA (RIFE v4.25-lite on Apple M4 Neural Engine) if bundled
+        NSURL* mlUrl = [[NSBundle mainBundle] URLForResource:@"PushFlowRifeLite" withExtension:@"mlmodelc"];
+        if (mlUrl && psoPackRife) {
+            MLModelConfiguration* mcfg = [[MLModelConfiguration alloc] init];
+            mcfg.computeUnits = MLComputeUnitsCPUAndNeuralEngine;
+            NSError* mlErr = nil;
+            rifeModel = [MLModel modelWithContentsOfURL:mlUrl configuration:mcfg error:&mlErr];
+            if (rifeModel && !mlErr) {
+                rifeTimestepHalf = [[MLMultiArray alloc] initWithShape:@[@1, @1, @1, @1]
+                                                              dataType:MLMultiArrayDataTypeFloat32
+                                                                 error:&mlErr];
+                if (rifeTimestepHalf) {
+                    static_cast<float*>(rifeTimestepHalf.dataPointer)[0] = 0.5f;
+                }
+                neuralQueue = dispatch_queue_create(
+                    "io.github.dosukasol.pushfps.pushflow-ane",
+                    dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+
+                const size_t inBytes = size_t(6) * kRifeH * kRifeW * sizeof(float);
+                rifeRing.clear();
+                for (int i = 0; i < 8; ++i) {
+                    RifeSlot rs;
+                    rs.inBuf    = [device newBufferWithLength:inBytes options:MTLResourceStorageModeShared];
+                    rs.sadBuf   = [device newBufferWithLength:sizeof(uint32_t) * 4 options:MTLResourceStorageModeShared];
+                    rs.gridsTex = makeTexture(device, MTLPixelFormatRGBA16Float, kRifeW, kRifeH,
+                                              MTLTextureUsageShaderRead, MTLStorageModeShared);
+                    rs.maskTex  = makeTexture(device, MTLPixelFormatR16Float, kRifeW, kRifeH,
+                                              MTLTextureUsageShaderRead, MTLStorageModeShared);
+                    rifeRing.push_back(rs);
+                }
+                pushFlowReady = (!rifeRing.empty() && rifeTimestepHalf != nil && neuralQueue != nil);
+
+                // Warm up Apple M4 Neural Engine asynchronously (2 runs, per docs/PUSHFLOW.md)
+                if (pushFlowReady) {
+                    MLModel* warmModel = rifeModel;
+                    MLMultiArray* warmT = rifeTimestepHalf;
+                    dispatch_async(neuralQueue, ^{
+                        @autoreleasepool {
+                            NSError* wErr = nil;
+                            MLMultiArray* warmFrames = [[MLMultiArray alloc]
+                                initWithShape:@[@1, @6, @(kRifeH), @(kRifeW)]
+                                     dataType:MLMultiArrayDataTypeFloat32
+                                        error:&wErr];
+                            if (warmFrames) {
+                                MLDictionaryFeatureProvider* fp = [[MLDictionaryFeatureProvider alloc]
+                                    initWithDictionary:@{@"frames": warmFrames, @"timestep": warmT}
+                                                 error:&wErr];
+                                if (fp) {
+                                    const int64_t t0 = nowNs();
+                                    [warmModel predictionFromFeatures:fp error:&wErr];
+                                    const int64_t t1 = nowNs();
+                                    [warmModel predictionFromFeatures:fp error:&wErr];
+                                    const double ms = double(nowNs() - t1) / 1e6;
+                                    (void)t0;
+                                    veyra::log::info("pushflow-ane", "PushFlow IA (RIFE v4.25-lite) warmed up on Apple Neural Engine (" +
+                                                     std::to_string(kRifeW) + "x" + std::to_string(kRifeH) +
+                                                     ", warm=" + std::to_string(ms).substr(0, 5) + " ms)");
+                                }
+                            }
+                        }
+                    });
+                }
+            } else {
+                veyra::log::warn("pushflow-ane", std::string("Failed to load PushFlowRifeLite.mlmodelc: ") +
+                                 (mlErr ? mlErr.localizedDescription.UTF8String : "unknown"));
+            }
+        }
+
         veyra::log::info("metal-engine", std::string("Apple Metal GPU Engine initialized on ") +
-                         device.name.UTF8String + (computeReady ? " (Zero-Copy NV12 + Async Metal Compute + RTP PLL ACTIVE)" : " (compute unavailable)"));
+                         device.name.UTF8String + (computeReady ? " (Zero-Copy NV12 + Async Metal Compute + RTP PLL ACTIVE)" : " (compute unavailable)") +
+                         (pushFlowReady ? " + PushFlow IA (M4 Neural Engine READY)" : ""));
     }
 
     ~Impl() {
@@ -686,7 +792,238 @@ struct MetalEngineMac::Impl {
             return;
         }
 
-        // Dispatch L1..L3 pyramid (if not already encoded) + Bidirectional Optical Flow + GPU Live HUD Lock
+        // PATH A: PushFlow IA (RIFE v4.25-lite on Apple M4 16-Core Neural Engine + Full-Res Metal Reconstruct!)
+        if (cfg.fgBackend == 1 && pushFlowReady) {
+            if (neuralInFlight.load(std::memory_order_relaxed) >= 2) {
+                // Frame budget admission control: never build latency backlog if ANE is saturated
+                if (!pyramidEncoded) {
+                    @autoreleasepool {
+                        id<MTLCommandBuffer> pyrCb = [computeQueue commandBuffer];
+                        id<MTLComputeCommandEncoder> enc = [pyrCb computeCommandEncoder];
+                        encodePyramid(enc);
+                        [enc endEncoding];
+                        [pyrCb commit];
+                    }
+                }
+                return;
+            }
+
+            const RifeSlot rs = rifeRing[rifeIdx];
+            rifeIdx = (rifeIdx + 1) % rifeRing.size();
+
+            auto pairObj = std::make_shared<MetalPairFields>();
+            pairObj->aId = prevA->frameId;
+            pairObj->bId = frame->frameId;
+            pairObj->blocksX = kRifeW;
+            pairObj->blocksY = kRifeH;
+            pairObj->blockSize = 1;
+            pairObj->isPushFlow = true;
+            pairObj->rifeGrids = rs.gridsTex;
+            pairObj->rifeMask = rs.maskTex;
+            pairObj->hudMask = nil;
+
+            neuralInFlight.fetch_add(1, std::memory_order_relaxed);
+
+            @autoreleasepool {
+                const int64_t tStartNs = nowNs();
+                id<MTLCommandBuffer> packCb = [computeQueue commandBuffer];
+
+                id<MTLBlitCommandEncoder> blit = [packCb blitCommandEncoder];
+                [blit fillBuffer:rs.sadBuf range:NSMakeRange(0, sizeof(uint32_t) * 4) value:0];
+                [blit endEncoding];
+
+                id<MTLComputeCommandEncoder> enc = [packCb computeCommandEncoder];
+                if (!pyramidEncoded) {
+                    encodePyramid(enc);
+                }
+
+                // Scene-cut SAD on L2 (0.03 ms on GPU)
+                [enc setTexture:prevA->l2 atIndex:0];
+                [enc setTexture:frame->l2 atIndex:1];
+                [enc setBuffer:rs.sadBuf offset:0 atIndex:0];
+                [enc setComputePipelineState:psoDedup];
+                const uint32_t w2 = uint32_t(frame->l2.width);
+                const uint32_t h2 = uint32_t(frame->l2.height);
+                [enc dispatchThreadgroups:MTLSizeMake((w2 + 15) / 16, (h2 + 15) / 16, 1)
+                    threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+
+                // Pack full-res NV12/BGRA pair -> [1, 6, 256, 512] unified-memory buffer (0.08 ms on GPU)
+                RifePackParams rp{};
+                rp.padW = uint32_t(kRifeW);
+                rp.padH = uint32_t(kRifeH);
+                rp.colorMode = frame->isNv12 ? uint32_t(std::max(1, frame->nv12ColorMode)) : 0u;
+
+                [enc setTexture:prevA->texY atIndex:0];
+                [enc setTexture:(prevA->isNv12 && prevA->texCbCr) ? prevA->texCbCr : dummyRg8 atIndex:1];
+                [enc setTexture:frame->texY atIndex:2];
+                [enc setTexture:(frame->isNv12 && frame->texCbCr) ? frame->texCbCr : dummyRg8 atIndex:3];
+                [enc setBuffer:rs.inBuf offset:0 atIndex:0];
+                [enc setBytes:&rp length:sizeof(rp) atIndex:1];
+                dispatch2D(enc, psoPackRife, uint32_t(kRifeW), uint32_t(kRifeH));
+                [enc endEncoding];
+
+                std::weak_ptr<Impl> weakImpl = selfShared;
+                std::shared_ptr<const MetalFrame> holdA = prevA;
+                std::shared_ptr<const MetalFrame> holdB = frame;
+                [packCb addCompletedHandler:^(id<MTLCommandBuffer>) {
+                    auto strong = weakImpl.lock();
+                    if (!strong) return;
+
+                    const uint32_t* st = reinterpret_cast<const uint32_t*>(rs.sadBuf.contents);
+                    const double meanSad = (st[2] > 0) ? (double(st[0]) / double(st[2])) : 0.0;
+                    if (meanSad > 46.0) {
+                        // Clean scene cut: skip ANE inference so PushFlow never blends across a camera cut!
+                        pairObj->sceneCut = true;
+                        strong->neuralInFlight.fetch_sub(1, std::memory_order_relaxed);
+                        std::lock_guard lock(strong->m);
+                        if (strong->generation.load(std::memory_order_relaxed) == curGen) {
+                            ++strong->sceneCuts;
+                            strong->pairs.push_back(pairObj);
+                            while (strong->pairs.size() > 16) strong->pairs.pop_front();
+                        }
+                        return;
+                    }
+
+                    dispatch_async(strong->neuralQueue, ^{
+                        @autoreleasepool {
+                            auto s2 = weakImpl.lock();
+                            if (!s2) return;
+                            auto decGuard = [&]() { s2->neuralInFlight.fetch_sub(1, std::memory_order_relaxed); };
+                            if (s2->generation.load(std::memory_order_relaxed) != curGen) {
+                                decGuard();
+                                return;
+                            }
+
+                            NSError* mlErr = nil;
+                            const int plane = kRifeW * kRifeH;
+                            NSArray<NSNumber*>* strides = @[@(6 * plane), @(plane), @(kRifeW), @1];
+                            MLMultiArray* framesArr = [[MLMultiArray alloc]
+                                initWithDataPointer:rs.inBuf.contents
+                                              shape:@[@1, @6, @(kRifeH), @(kRifeW)]
+                                           dataType:MLMultiArrayDataTypeFloat32
+                                            strides:strides
+                                        deallocator:nil
+                                              error:&mlErr];
+                            if (!framesArr || mlErr) {
+                                decGuard();
+                                return;
+                            }
+                            MLDictionaryFeatureProvider* fp = [[MLDictionaryFeatureProvider alloc]
+                                initWithDictionary:@{@"frames": framesArr, @"timestep": s2->rifeTimestepHalf}
+                                             error:&mlErr];
+                            if (!fp || mlErr) {
+                                decGuard();
+                                return;
+                            }
+
+                            id<MLFeatureProvider> res = [s2->rifeModel predictionFromFeatures:fp error:&mlErr];
+                            MLMultiArray* outArr = res ? [res featureValueForName:@"pushflow_fields"].multiArrayValue : nil;
+                            if (!outArr || mlErr) {
+                                decGuard();
+                                return;
+                            }
+
+                            // Pack [1, 5, 256, 512] -> RGBA16Float grids (512x256) + R16Float mask (512x256) via ARM64 __fp16 (~0.04 ms)
+                            const int sC = outArr.strides[1].intValue;
+                            const int sY = outArr.strides[2].intValue;
+                            const int sX = outArr.strides[3].intValue;
+                            auto& gridsHalf = s2->rifeGridsScratch;
+                            auto& maskHalf = s2->rifeMaskScratch;
+                            gridsHalf.resize(static_cast<size_t>(plane) * 4);
+                            maskHalf.resize(static_cast<size_t>(plane));
+
+                            if (outArr.dataType == MLMultiArrayDataTypeFloat16) {
+                                const __fp16* base = static_cast<const __fp16*>(outArr.dataPointer);
+                                const __fp16* p0 = base + 0 * sC;
+                                const __fp16* p1 = base + 1 * sC;
+                                const __fp16* p2 = base + 2 * sC;
+                                const __fp16* p3 = base + 3 * sC;
+                                const __fp16* p4 = base + 4 * sC;
+                                for (int y = 0; y < kRifeH; ++y) {
+                                    const int row = y * sY;
+                                    __fp16* dg = gridsHalf.data() + size_t(y * kRifeW) * 4;
+                                    __fp16* dm = maskHalf.data() + size_t(y * kRifeW);
+                                    for (int x = 0; x < kRifeW; ++x) {
+                                        const int idx = row + x * sX;
+                                        dg[0] = p0[idx]; dg[1] = p1[idx]; dg[2] = p2[idx]; dg[3] = p3[idx];
+                                        dm[x] = p4[idx];
+                                        dg += 4;
+                                    }
+                                }
+                            } else {
+                                const float* base = static_cast<const float*>(outArr.dataPointer);
+                                const float* p0 = base + 0 * sC;
+                                const float* p1 = base + 1 * sC;
+                                const float* p2 = base + 2 * sC;
+                                const float* p3 = base + 3 * sC;
+                                const float* p4 = base + 4 * sC;
+                                for (int y = 0; y < kRifeH; ++y) {
+                                    const int row = y * sY;
+                                    __fp16* dg = gridsHalf.data() + size_t(y * kRifeW) * 4;
+                                    __fp16* dm = maskHalf.data() + size_t(y * kRifeW);
+                                    if (sX == 1) {
+                                        int x = 0;
+                                        for (; x + 4 <= kRifeW; x += 4) {
+                                            float16x4x4_t v4;
+                                            v4.val[0] = vcvt_f16_f32(vld1q_f32(p0 + row + x));
+                                            v4.val[1] = vcvt_f16_f32(vld1q_f32(p1 + row + x));
+                                            v4.val[2] = vcvt_f16_f32(vld1q_f32(p2 + row + x));
+                                            v4.val[3] = vcvt_f16_f32(vld1q_f32(p3 + row + x));
+                                            vst4_f16(reinterpret_cast<float16_t*>(dg + x * 4), v4);
+                                            float16x4_t vm = vcvt_f16_f32(vld1q_f32(p4 + row + x));
+                                            vst1_f16(reinterpret_cast<float16_t*>(dm + x), vm);
+                                        }
+                                        for (; x < kRifeW; ++x) {
+                                            const int idx = row + x;
+                                            dg[x * 4 + 0] = __fp16(p0[idx]);
+                                            dg[x * 4 + 1] = __fp16(p1[idx]);
+                                            dg[x * 4 + 2] = __fp16(p2[idx]);
+                                            dg[x * 4 + 3] = __fp16(p3[idx]);
+                                            dm[x] = __fp16(p4[idx]);
+                                        }
+                                    } else {
+                                        for (int x = 0; x < kRifeW; ++x) {
+                                            const int idx = row + x * sX;
+                                            dg[x * 4 + 0] = __fp16(p0[idx]);
+                                            dg[x * 4 + 1] = __fp16(p1[idx]);
+                                            dg[x * 4 + 2] = __fp16(p2[idx]);
+                                            dg[x * 4 + 3] = __fp16(p3[idx]);
+                                            dm[x] = __fp16(p4[idx]);
+                                        }
+                                    }
+                                }
+                            }
+
+                            [rs.gridsTex replaceRegion:MTLRegionMake2D(0, 0, kRifeW, kRifeH)
+                                           mipmapLevel:0
+                                             withBytes:gridsHalf.data()
+                                           bytesPerRow:NSUInteger(kRifeW * 4 * sizeof(__fp16))];
+                            [rs.maskTex replaceRegion:MTLRegionMake2D(0, 0, kRifeW, kRifeH)
+                                          mipmapLevel:0
+                                            withBytes:maskHalf.data()
+                                          bytesPerRow:NSUInteger(kRifeW * sizeof(__fp16))];
+
+                            const double estMs = double(nowNs() - tStartNs) / 1e6;
+                            pairObj->estimateMs = estMs;
+                            decGuard();
+
+                            std::lock_guard lock(s2->m);
+                            if (s2->generation.load(std::memory_order_relaxed) != curGen) return;
+                            s2->estimateMsAvg = s2->estimateMsAvg > 0.0
+                                ? (s2->estimateMsAvg * 0.85 + estMs * 0.15) : estMs;
+                            s2->pairs.push_back(pairObj);
+                            while (s2->pairs.size() > 16) s2->pairs.pop_front();
+                            (void)holdA;
+                            (void)holdB;
+                        }
+                    });
+                }];
+                [packCb commit];
+            }
+            return;
+        }
+
+        // PATH B: Dispatch L1..L3 pyramid (if not already encoded) + Bidirectional Optical Flow + GPU Live HUD Lock
         // in ONE single 100% ASYNCHRONOUS Metal command buffer on Apple M4 GPU!
         const FlowSet& fs = flowRing[flowIdx];
         flowIdx = (flowIdx + 1) % flowRing.size();
@@ -799,13 +1136,14 @@ id<MTLDevice> MetalEngineMac::metalDevice() const {
 void MetalEngineMac::setSettings(const MetalEngineSettings& settings) {
     std::lock_guard lock(impl_->m);
     const bool modeChanged = (impl_->settings.frameGeneration != settings.frameGeneration) ||
-                             (impl_->settings.targetFps != settings.targetFps);
+                             (impl_->settings.targetFps != settings.targetFps) ||
+                             (impl_->settings.fgBackend != settings.fgBackend);
     impl_->settings = settings;
     if (modeChanged) {
         impl_->autoPassthrough = false;
         impl_->passthroughPrimed = false;
+        impl_->pairs.clear();
         if (!settings.frameGeneration) {
-            impl_->pairs.clear();
             impl_->delayNs = 0.0;
             impl_->estimateMsAvg = 0.0;
         }
@@ -988,10 +1326,11 @@ MetalPick MetalEngineMac::pick(int64_t displayNs) {
         const double excessBurstMs = std::max(0.0, impl_->burstGapPeakMs - frameMs);
         double jitterMarginMs = 0.0;
         if (impl_->directCapture && impl_->settings.lowLatency) {
-            // Direct USB 3.0 HDMI capture has < 1.5 ms arrival jitter: keep tight 3.0-6.5 ms cushion
-            // instead of Wi-Fi's 14 ms buffer -> cuts ~9-10 ms net latency!
+            // Direct USB 3.0 HDMI capture has < 1.5 ms arrival jitter: keep tight cushion
+            // sized right above actual compute/ANE time (3.0-6.5 ms for Metal Optical, ~14 ms for PushFlow IA ANE).
             const double directJitter = std::min(impl_->wifiJitterMsAvg * 1.5, 2.5);
-            jitterMarginMs = std::clamp(directJitter + impl_->estimateMsAvg + 1.5, 3.0, 6.5);
+            const double maxDirect = std::max(6.5, impl_->estimateMsAvg + 3.5);
+            jitterMarginMs = std::clamp(directJitter + impl_->estimateMsAvg + 1.8, 3.0, std::min(22.0, maxDirect));
         } else {
             const double minMarginMs = impl_->settings.lowLatency ? 6.0 : 10.0;
             const double maxMarginMs = impl_->settings.lowLatency ? 14.0 : 105.0;
@@ -1091,6 +1430,9 @@ MetalEngineStats MetalEngineMac::stats() const {
     s.wifiBurstMs = impl_->burstGapPeakMs;
     s.autoPassthrough = impl_->autoPassthrough;
     s.metalGpuActive = impl_->computeReady;
+    s.pushFlowAvailable = impl_->pushFlowReady;
+    s.pushFlowActive = impl_->pushFlowReady && impl_->settings.frameGeneration &&
+                       !impl_->autoPassthrough && (impl_->settings.fgBackend == 1);
     s.framesIn = impl_->framesIn;
     s.duplicates = impl_->duplicates;
     s.kept = impl_->kept;

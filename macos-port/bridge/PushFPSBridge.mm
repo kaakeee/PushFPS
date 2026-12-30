@@ -192,6 +192,8 @@ bool setAwdlInterfaceUpNonInteractive(bool up) {
         _wasXbActive = false;
         _lastAwdlGuard = std::chrono::steady_clock::now();
         _quality = 1;
+        _fgBackend = 1;           // Default to PushFlow IA (RIFE v4.25-lite on Apple M4 Neural Engine) when available
+        _directPresent = NO;
         _savedQuality = 1;
         _savedPacing = NO;
         _showStats = YES;
@@ -238,6 +240,8 @@ bool setAwdlInterfaceUpNonInteractive(bool up) {
     _lowLatency = parseBool(ini, "lowLatency", true);
     _autoSuppressAwdl = parseBool(ini, "autoSuppressAwdl", true);
     _quality = std::clamp(parseInt(ini, "quality", 1), 0, 1);
+    _fgBackend = std::clamp(parseInt(ini, "fgBackend", 1), 0, 1);
+    _directPresent = parseBool(ini, "directPresent", false);
     _showStats = parseBool(ini, "showStats", true);
     _gamepadEnabled = parseBool(ini, "gamepadEnabled", true);
     _audioEnabled = parseBool(ini, "audioPassthrough", true);
@@ -266,6 +270,8 @@ bool setAwdlInterfaceUpNonInteractive(bool up) {
     out << "lowLatency=" << (_lowLatency ? "true" : "false") << "\n";
     out << "autoSuppressAwdl=" << (_autoSuppressAwdl ? "true" : "false") << "\n";
     out << "quality=" << _quality << "\n";
+    out << "fgBackend=" << _fgBackend << "\n";
+    out << "directPresent=" << (_directPresent ? "true" : "false") << "\n";
     out << "showStats=" << (_showStats ? "true" : "false") << "\n";
     out << "gamepadEnabled=" << (_gamepadEnabled ? "true" : "false") << "\n";
     out << "audioPassthrough=" << (_audioEnabled ? "true" : "false") << "\n";
@@ -288,6 +294,7 @@ bool setAwdlInterfaceUpNonInteractive(bool up) {
     s.hudLock = _hudLock;
     s.removeDuplicates = _removeDuplicates;
     s.quality = _quality;
+    s.fgBackend = _fgBackend;
     _engine->setSettings(s);
 }
 
@@ -297,6 +304,7 @@ bool setAwdlInterfaceUpNonInteractive(bool up) {
     view.fillMode = _fillMode;
     view.upscaleMode = _upscaleMode;
     view.showHudOutline = _showHudOutline;
+    view.directPresent = _directPresent;
     view.hudFeatherPx = _hudFeather;
     view.preferredFramesPerSecond = (_targetMode == 2 || _targetMode == 3) ? 120 : 60;
     const int activeCount = _hudBoxesEnabled ? _hudCount : 0;
@@ -350,6 +358,16 @@ bool setAwdlInterfaceUpNonInteractive(bool up) {
 - (void)setQuality:(int)q {
     _quality = std::clamp(q, 0, 1);
     [self syncEngine];
+    [self saveConfig];
+}
+- (void)setFgBackend:(int)b {
+    _fgBackend = std::clamp(b, 0, 1);
+    [self syncEngine];
+    [self saveConfig];
+}
+- (void)setDirectPresent:(BOOL)v {
+    _directPresent = v;
+    [self syncMetalView];
     [self saveConfig];
 }
 - (void)setShowStats:(BOOL)v { _showStats = v; [self saveConfig]; }
@@ -733,6 +751,8 @@ bool setAwdlInterfaceUpNonInteractive(bool up) {
     snap.decodeErrors = xst.decodeErrors;
     snap.autoPassthrough = est.autoPassthrough ? YES : NO;
     snap.metalGpuActive = est.metalGpuActive ? YES : NO;
+    snap.pushFlowAvailable = est.pushFlowAvailable ? YES : NO;
+    snap.pushFlowActive = est.pushFlowActive ? YES : NO;
     PushFPSMetalView* view = _metalView;
     snap.metalFXActive = (view && view.metalFXActive) ? YES : NO;
     snap.noVideoWarning = xst.noVideoWarning ? YES : NO;

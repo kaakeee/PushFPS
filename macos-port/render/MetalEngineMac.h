@@ -23,6 +23,7 @@ struct MetalEngineSettings {
     bool lowLatency = true;      // true = tight minimum buffer; false = auto-absorb macOS Wi-Fi AWDL bursts
     bool hudLock = true;
     int quality = 1;             // 0 = Fast (16px blocks, L2 refine), 1 = Ultra (8px blocks, L1 refine on Apple M4)
+    int fgBackend = 0;           // 0 = Metal Optical Ultra 8x8, 1 = PushFlow IA (RIFE v4.25-lite on Apple M4 Neural Engine)
 };
 
 struct MetalEngineStats {
@@ -37,6 +38,8 @@ struct MetalEngineStats {
     double wifiBurstMs = 0;
     bool autoPassthrough = false;
     bool metalGpuActive = true;
+    bool pushFlowAvailable = false;
+    bool pushFlowActive = false;
     uint64_t framesIn = 0;
     uint64_t duplicates = 0;
     uint64_t kept = 0;
@@ -102,9 +105,12 @@ struct MetalPairFields {
     int blocksY = 0;
     int blockSize = 16;
     bool sceneCut = false;
+    bool isPushFlow = false;
     double estimateMs = 0.0;
     id<MTLTexture> flowForward = nil;   // RG16Float (full-res px displacement A->B)
     id<MTLTexture> flowBackward = nil;  // RG16Float (full-res px displacement B->A)
+    id<MTLTexture> rifeGrids = nil;     // RGBA16Float [grid0.x, grid0.y, grid1.x, grid1.y] (-1..1, 512x256)
+    id<MTLTexture> rifeMask = nil;      // R16Float blend share of frame A (0..1, 512x256)
     id<MTLTexture> hudMask = nil;       // R8Unorm (GPU Live HUD Lock, nil when off)
 };
 #endif

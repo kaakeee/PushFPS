@@ -55,3 +55,7 @@ portable.txt
 **/account.bin
 macos-port/.build/
 macos-port/.deps/
+
+# Compiled CoreML model bundles
+*.mlmodelc/
+*.mlpackage/

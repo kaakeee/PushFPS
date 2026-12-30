@@ -16,7 +16,7 @@ struct FrameUniforms {
     float4 viewRect;        // NDC rect: (xMin, yMin, xMax, yMax)
     float4 srcRect;         // UV crop: (uMin, vMin, uMax, vMax)
     float phase;            // 0 = frame A, 1 = frame B
-    float mode;             // 0 = real frame A (zero-latency passthrough), 1 = GPU motion-compensated interpolation
+    float mode;             // 0 = real frame A, 1 = Metal GPU optical flow, 2 = PushFlow IA (RIFE Neural Engine)
     float hudMaskOn;        // Live HUD Lock texture active
     float hudBoxCount;      // Number of game-preset HUD protection boxes (0..4)
     float2 frameSize;       // Picture width, height in pixels
@@ -160,6 +160,47 @@ fragment float4 pushfps_fragment(VertexOut in [[stage_in]],
 
     if (u.mode < 0.5) {
         color = sampleFrameCAS(texA_Y, texA_CbCr, linearClamp, uv, invSize, colorMode, u.sharpness);
+    } else if (u.mode > 1.5) {
+        // PushFlow IA (RIFE v4.25-lite on Apple M4 Neural Engine) full-resolution motion reconstruction!
+        // fieldF holds RGBA16Float [grid0.x, grid0.y, grid1.x, grid1.y] (-1..1, align_corners=1) at model size u.fieldGrid;
+        // fieldK holds R16Float neural occlusion/blend mask (share of frame A at t=0.5).
+        // Every output pixel samples the FULL-RESOLUTION 2K/1080p NV12 frames -> zero neural blur!
+        const float t = u.phase;
+        const float2 modelSz = max(u.fieldGrid, float2(2.0));
+        const float4 grids = fieldF.sample(linearClamp, uv);
+        const float mMid = clamp(fieldK.sample(linearClamp, uv).r, 0.0, 1.0);
+
+        const float2 xm0 = (grids.xy + 1.0) * 0.5 * (modelSz - 1.0);
+        const float2 xm1 = (grids.zw + 1.0) * 0.5 * (modelSz - 1.0);
+        const float2 uv0Mid = (xm0 + 0.5) / modelSz;
+        const float2 uv1Mid = (xm1 + 0.5) / modelSz;
+
+        // Exact RIFE grids at t=0.5, smoothly scaled for continuous VSync phase t in (0, 1) (2x/4x)
+        const float2 uvMin = invSize * 0.5;
+        const float2 uvMax = float2(1.0) - invSize * 0.5;
+        const float2 uvA = clamp(uv + (uv0Mid - uv) * (2.0 * t), uvMin, uvMax);
+        const float2 uvB = clamp(uv + (uv1Mid - uv) * (2.0 * (1.0 - t)), uvMin, uvMax);
+
+        const float3 sampleA = sampleFrameCAS(texA_Y, texA_CbCr, linearClamp, uvA, invSize, colorMode, u.sharpness);
+        const float3 sampleB = sampleFrameCAS(texB_Y, texB_CbCr, linearClamp, uvB, invSize, colorMode, u.sharpness);
+
+        // At t=0.5: midEnvelope=1 -> shareA = mMid (exact RIFE output: sampleA * mMid + sampleB * (1 - mMid)).
+        // Near t->0 or t->1: smoothly converges to Frame A or Frame B.
+        const float midEnvelope = 1.0 - abs(2.0 * t - 1.0);
+        const float shareB = clamp(t + (0.5 - mMid) * midEnvelope, 0.0, 1.0);
+        float3 c = mix(sampleA, sampleB, shareB);
+
+        float hudProtect = boxWeight;
+        if (u.hudMaskOn > 0.5) {
+            hudProtect = max(hudProtect, hudMask.sample(linearClamp, uv).r);
+        }
+        if (hudProtect > 0.001) {
+            const float3 held = (t < 0.5)
+                ? sampleFrameCAS(texA_Y, texA_CbCr, linearClamp, uv, invSize, colorMode, u.sharpness)
+                : sampleFrameCAS(texB_Y, texB_CbCr, linearClamp, uv, invSize, colorMode, u.sharpness);
+            c = mix(c, held, hudProtect);
+        }
+        color = c;
     } else {
         const float t = u.phase;
         // Hardware bilinear sample directly from RG16Float GPU optical flow fields!

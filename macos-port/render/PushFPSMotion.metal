@@ -407,3 +407,62 @@ kernel void pushfps_hud_lock(
     const float mask = smoothstep(0.45, 0.85, s);
     hudMask.write(float4(mask, 0.0, 0.0, 1.0), gid);
 }
+
+struct RifePackParams {
+    uint padW;
+    uint padH;
+    uint colorMode; // 0=BGRA, 1=BT.709 Limited, 2=BT.709 Full, 3=BT.601 Limited, 4=BT.601 Full
+    uint pad0;
+};
+
+static inline float3 packSampleRgb(
+    texture2d<float, access::sample> texY,
+    texture2d<float, access::sample> texCbCr,
+    sampler s,
+    float2 uv,
+    uint colorMode)
+{
+    if (colorMode == 0u) {
+        return clamp(texY.sample(s, uv).rgb, 0.0, 1.0);
+    }
+    const float yRaw = texY.sample(s, uv).r;
+    const float2 cbcrRaw = texCbCr.sample(s, uv).rg;
+    const bool isFull = (colorMode == 2u || colorMode == 4u);
+    const bool is601  = (colorMode == 3u || colorMode == 4u);
+    const float y  = isFull ? yRaw : (yRaw - (16.0 / 255.0)) * (255.0 / 219.0);
+    const float cb = isFull ? (cbcrRaw.x - 0.5) : (cbcrRaw.x - (128.0 / 255.0)) * (255.0 / 224.0);
+    const float cr = isFull ? (cbcrRaw.y - 0.5) : (cbcrRaw.y - (128.0 / 255.0)) * (255.0 / 224.0);
+    float3 rgb;
+    if (is601) {
+        rgb = float3(y + 1.402 * cr, y - 0.344136 * cb - 0.714136 * cr, y + 1.772 * cb);
+    } else {
+        rgb = float3(y + 1.5748 * cr, y - 0.187324 * cb - 0.468124 * cr, y + 1.8556 * cb);
+    }
+    return clamp(rgb, 0.0, 1.0);
+}
+
+// 9. Pack full-res NV12/BGRA frame pair directly into [1, 6, padH, padW] planar FP32 buffer for Apple M4 Neural Engine RIFE!
+kernel void pushfps_pack_rife_pair(
+    texture2d<float, access::sample> texA_Y    [[texture(0)]],
+    texture2d<float, access::sample> texA_CbCr [[texture(1)]],
+    texture2d<float, access::sample> texB_Y    [[texture(2)]],
+    texture2d<float, access::sample> texB_CbCr [[texture(3)]],
+    device float*                    dstTensor [[buffer(0)]],
+    constant RifePackParams&         rp        [[buffer(1)]],
+    uint2 gid [[thread_position_in_grid]])
+{
+    if (gid.x >= rp.padW || gid.y >= rp.padH) return;
+    constexpr sampler linearClamp(coord::normalized, address::clamp_to_edge, filter::linear);
+    const float2 uv = (float2(gid) + 0.5) / float2(float(rp.padW), float(rp.padH));
+    const float3 a = packSampleRgb(texA_Y, texA_CbCr, linearClamp, uv, rp.colorMode);
+    const float3 b = packSampleRgb(texB_Y, texB_CbCr, linearClamp, uv, rp.colorMode);
+
+    const uint plane = rp.padW * rp.padH;
+    const uint i = gid.y * rp.padW + gid.x;
+    dstTensor[0 * plane + i] = a.r;
+    dstTensor[1 * plane + i] = a.g;
+    dstTensor[2 * plane + i] = a.b;
+    dstTensor[3 * plane + i] = b.r;
+    dstTensor[4 * plane + i] = b.g;
+    dstTensor[5 * plane + i] = b.b;
+}
