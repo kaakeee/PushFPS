@@ -374,6 +374,15 @@ int64_t nowNs() {
         for (int i = 0; i < 4; ++i) hudBoxes[i] = _hudBoxes[i];
     }
 
+    // MTKView lazily creates/updates its internal CAMetalLayer and can re-enable displaySyncEnabled=YES;
+    // enforce our exact VSync / 120 FPS uncapped mode right before acquiring currentDrawable!
+    if ([view.layer isKindOfClass:[CAMetalLayer class]]) {
+        CAMetalLayer* ml = (CAMetalLayer*)view.layer;
+        const BOOL wantSync = (_directPresent || _highRateTimer != nil) ? NO : YES;
+        if (ml.maximumDrawableCount != 3) ml.maximumDrawableCount = 3;
+        if (ml.displaySyncEnabled != wantSync) ml.displaySyncEnabled = wantSync;
+    }
+
     MTLRenderPassDescriptor* rpd = view.currentRenderPassDescriptor;
     id<CAMetalDrawable> drawable = view.currentDrawable;
     if (!rpd || !drawable) return;
