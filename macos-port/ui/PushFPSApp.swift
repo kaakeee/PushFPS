@@ -99,6 +99,60 @@ struct GamePreset: Identifiable, Hashable {
     }
 }
 
+// MARK: - Benchmark Suite Models
+
+struct BenchmarkProfile: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let inputLabel: String
+    let outputLabel: String
+    let targetMode: Int          // 0=Off, 1=60 FPS
+    let fgBackend: Int           // 0=Metal Optical, 1=PushFlow IA (RIFE ANE)
+    let quality: Int             // 0=Fast 16x16, 1=Ultra 8x8
+    let hdmiCaptureMode: Int     // 0=1080p 30Hz, 1=2K 30Hz
+    let upscaleMode: Int         // 0=1080p, 1=2K, 2=4K
+    let directPresent: Bool
+}
+
+struct BenchmarkResult: Identifiable {
+    let id = UUID()
+    let profile: BenchmarkProfile
+    let inputWidth: Int
+    let inputHeight: Int
+    let avgSigHz: Double
+    let avgGameFps: Double
+    let avgOutFps: Double
+    let minOutFps: Double
+    let avgEstMs: Double
+    let avgLatMs: Double
+    let metalFXActive: Bool
+    let sampleCount: Int
+
+    var verdictText: String {
+        if profile.targetMode == 0 { return "Base 0 ms" }
+        if avgOutFps >= 57.0 && minOutFps >= 50.0 { return "Óptimo" }
+        if avgOutFps >= 50.0 { return "Aceptable" }
+        return "Saturado"
+    }
+
+    var verdictColor: Color {
+        if profile.targetMode == 0 { return PushTheme.text2 }
+        if avgOutFps >= 57.0 && minOutFps >= 50.0 { return PushTheme.accent }
+        if avgOutFps >= 50.0 { return PushTheme.warn }
+        return PushTheme.err
+    }
+}
+
+struct SavedUserConfig {
+    let targetMode: Int
+    let fgBackend: Int
+    let quality: Int
+    let hdmiCaptureMode: Int
+    let upscaleMode: Int
+    let directPresent: Bool
+    let showStats: Bool
+}
+
 // MARK: - ViewModel
 
 final class PushFPSViewModel: ObservableObject {
@@ -140,6 +194,35 @@ final class PushFPSViewModel: ObservableObject {
     @Published var fillMode: Int
     @Published var screenMaxHz: Int = 60
     @Published var powerBusy: Bool = false
+
+    // Benchmark suite state
+    @Published var benchmarkRunning: Bool = false
+    @Published var benchmarkStepIndex: Int = 0
+    @Published var benchmarkTotalSteps: Int = 0
+    @Published var benchmarkStepName: String = ""
+    @Published var benchmarkStepRemainingSec: Int = 30
+    @Published var benchmarkStepProgress: Double = 0.0
+    @Published var benchmarkWarmingUp: Bool = false
+    @Published var benchmarkResults: [BenchmarkResult] = []
+    @Published var showBenchmarkDashboard: Bool = false
+    @Published var benchmarkSourceLabel: String = ""
+    @Published var benchmarkJsonPath: String = ""
+    let metalDeviceName: String = MTLCreateSystemDefaultDevice()?.name ?? "Apple Silicon"
+
+    private var benchQueue: [BenchmarkProfile] = []
+    private var benchUseHdmi: Bool = false
+    private var benchStepStart: Date = Date()
+    private var benchSavedConfig: SavedUserConfig?
+    private var benchSigSamples: [Double] = []
+    private var benchGameSamples: [Double] = []
+    private var benchOutSamples: [Double] = []
+    private var benchEstSamples: [Double] = []
+    private var benchLatSamples: [Double] = []
+    private var benchLastW: Int = 0
+    private var benchLastH: Int = 0
+    private var benchMetalFXSeen: Bool = false
+    private let benchStepDurationSec: Double = 30.0
+    private let benchWarmupSec: Double = 4.0
 
     private var timer: Timer?
     private var focusObservers: [NSObjectProtocol] = []
@@ -191,6 +274,9 @@ final class PushFPSViewModel: ObservableObject {
             guard let self else { return }
             self.snapshot = self.bridge.pollSnapshot()
             self.updateScreenRefreshRate()
+            if self.benchmarkRunning {
+                self.tickBenchmark()
+            }
         }
 
         let nc = NotificationCenter.default
@@ -485,7 +571,268 @@ final class PushFPSViewModel: ObservableObject {
     }
 
     func stopSession() {
+        if benchmarkRunning {
+            cancelBenchmark()
+            return
+        }
         bridge.stopAll()
+    }
+
+    // MARK: - Automated Multi-Mode Hardware Benchmark (30s per mode)
+
+    var benchmarkPlannedCount: Int {
+        buildBenchmarkProfiles().count
+    }
+
+    private func buildBenchmarkProfiles() -> [BenchmarkProfile] {
+        let hasExternal = captureDevices.contains(where: { $0.isExternalCapture })
+        let hasRife = snapshot.pushFlowAvailable
+        var list: [BenchmarkProfile] = []
+        if hasExternal {
+            list.append(BenchmarkProfile(id: "direct_2k_4k", name: "Directo (Off) · 2K → 4K MetalFX", inputLabel: "HDMI 2K 30Hz", outputLabel: "4K MetalFX", targetMode: 0, fgBackend: 0, quality: 1, hdmiCaptureMode: 1, upscaleMode: 2, directPresent: false))
+            list.append(BenchmarkProfile(id: "metal16_1080_2k", name: "Metal 16×16 · 1080p → 2K · 60 FPS", inputLabel: "HDMI 1080p 30Hz", outputLabel: "2K MetalFX", targetMode: 1, fgBackend: 0, quality: 0, hdmiCaptureMode: 0, upscaleMode: 1, directPresent: false))
+            list.append(BenchmarkProfile(id: "metal16_1080_4k", name: "Metal 16×16 · 1080p → 4K · 60 FPS", inputLabel: "HDMI 1080p 30Hz", outputLabel: "4K MetalFX", targetMode: 1, fgBackend: 0, quality: 0, hdmiCaptureMode: 0, upscaleMode: 2, directPresent: false))
+            list.append(BenchmarkProfile(id: "metal8_1080_4k", name: "Metal 8×8 Ultra · 1080p → 4K · 60 FPS", inputLabel: "HDMI 1080p 30Hz", outputLabel: "4K MetalFX", targetMode: 1, fgBackend: 0, quality: 1, hdmiCaptureMode: 0, upscaleMode: 2, directPresent: false))
+            list.append(BenchmarkProfile(id: "metal8_2k_4k", name: "Metal 8×8 Ultra · 2K → 4K · 60 FPS", inputLabel: "HDMI 2K 30Hz", outputLabel: "4K MetalFX", targetMode: 1, fgBackend: 0, quality: 1, hdmiCaptureMode: 1, upscaleMode: 2, directPresent: false))
+            list.append(BenchmarkProfile(id: "metal8_2k_4k_vsyncoff", name: "Metal 8×8 Ultra · 2K → 4K · VSync Off", inputLabel: "HDMI 2K 30Hz", outputLabel: "4K VSync Off", targetMode: 1, fgBackend: 0, quality: 1, hdmiCaptureMode: 1, upscaleMode: 2, directPresent: true))
+            if hasRife {
+                list.append(BenchmarkProfile(id: "rife_1080_4k", name: "PushFlow IA (RIFE ANE) · 1080p → 4K", inputLabel: "HDMI 1080p 30Hz", outputLabel: "4K MetalFX", targetMode: 1, fgBackend: 1, quality: 1, hdmiCaptureMode: 0, upscaleMode: 2, directPresent: false))
+                list.append(BenchmarkProfile(id: "rife_2k_4k", name: "PushFlow IA (RIFE ANE) · 2K → 4K", inputLabel: "HDMI 2K 30Hz", outputLabel: "4K MetalFX", targetMode: 1, fgBackend: 1, quality: 1, hdmiCaptureMode: 1, upscaleMode: 2, directPresent: false))
+            }
+        } else {
+            list.append(BenchmarkProfile(id: "test_direct_4k", name: "Directo (Off) · Test → 4K MetalFX", inputLabel: "Test 720p 30Hz", outputLabel: "4K MetalFX", targetMode: 0, fgBackend: 0, quality: 1, hdmiCaptureMode: 0, upscaleMode: 2, directPresent: false))
+            list.append(BenchmarkProfile(id: "test_metal16_2k", name: "Metal 16×16 · Test → 2K · 60 FPS", inputLabel: "Test 720p 30Hz", outputLabel: "2K MetalFX", targetMode: 1, fgBackend: 0, quality: 0, hdmiCaptureMode: 0, upscaleMode: 1, directPresent: false))
+            list.append(BenchmarkProfile(id: "test_metal8_4k", name: "Metal 8×8 Ultra · Test → 4K · 60 FPS", inputLabel: "Test 720p 30Hz", outputLabel: "4K MetalFX", targetMode: 1, fgBackend: 0, quality: 1, hdmiCaptureMode: 0, upscaleMode: 2, directPresent: false))
+            list.append(BenchmarkProfile(id: "test_metal8_4k_vsyncoff", name: "Metal 8×8 Ultra · Test → 4K · VSync Off", inputLabel: "Test 720p 30Hz", outputLabel: "4K VSync Off", targetMode: 1, fgBackend: 0, quality: 1, hdmiCaptureMode: 0, upscaleMode: 2, directPresent: true))
+            if hasRife {
+                list.append(BenchmarkProfile(id: "test_rife_4k", name: "PushFlow IA (RIFE ANE) · Test → 4K", inputLabel: "Test 720p 30Hz", outputLabel: "4K MetalFX", targetMode: 1, fgBackend: 1, quality: 1, hdmiCaptureMode: 0, upscaleMode: 2, directPresent: false))
+            }
+        }
+        return list
+    }
+
+    func startBenchmark() {
+        refreshCaptureDevices()
+        let profiles = buildBenchmarkProfiles()
+        guard !profiles.isEmpty else { return }
+
+        benchSavedConfig = SavedUserConfig(
+            targetMode: targetMode,
+            fgBackend: fgBackend,
+            quality: quality,
+            hdmiCaptureMode: hdmiCaptureMode,
+            upscaleMode: upscaleMode,
+            directPresent: directPresent,
+            showStats: showStats
+        )
+
+        benchQueue = profiles
+        benchmarkResults = []
+        benchmarkStepIndex = 0
+        benchmarkTotalSteps = profiles.count
+        benchmarkRunning = true
+        showBenchmarkDashboard = false
+        bannerError = ""
+        bannerInfo = ""
+
+        if let ext = captureDevices.first(where: { $0.isExternalCapture }) {
+            benchUseHdmi = true
+            selectedCaptureId = ext.uniqueId
+            benchmarkSourceLabel = "Capturadora HDMI (\(ext.name))"
+        } else {
+            benchUseHdmi = false
+            benchmarkSourceLabel = "Escena de prueba GTA VI (30 FPS)"
+        }
+
+        setShowStats(true)
+        beginBenchmarkStep(index: 0)
+    }
+
+    private func beginBenchmarkStep(index: Int) {
+        guard index < benchQueue.count else {
+            finishBenchmark()
+            return
+        }
+        let p = benchQueue[index]
+        benchmarkStepIndex = index
+        benchmarkStepName = p.name
+        benchmarkStepRemainingSec = Int(benchStepDurationSec)
+        benchmarkStepProgress = 0.0
+        benchmarkWarmingUp = true
+        benchStepStart = Date()
+        benchSigSamples.removeAll(keepingCapacity: true)
+        benchGameSamples.removeAll(keepingCapacity: true)
+        benchOutSamples.removeAll(keepingCapacity: true)
+        benchEstSamples.removeAll(keepingCapacity: true)
+        benchLatSamples.removeAll(keepingCapacity: true)
+        benchLastW = 0
+        benchLastH = 0
+        benchMetalFXSeen = false
+
+        setTargetMode(p.targetMode)
+        setFgBackend(p.fgBackend)
+        setQuality(p.quality)
+        setUpscaleMode(p.upscaleMode)
+        setDirectPresent(p.directPresent)
+
+        if benchUseHdmi {
+            let needModeChange = (hdmiCaptureMode != p.hdmiCaptureMode)
+            if needModeChange {
+                setHdmiCaptureMode(p.hdmiCaptureMode)
+            }
+            if !snapshot.running || snapshot.sourceKind != "camera" {
+                startSelectedCapture()
+            }
+        } else {
+            if !snapshot.running || snapshot.sourceKind != "test" {
+                startTestPattern()
+            }
+        }
+    }
+
+    private func tickBenchmark() {
+        guard benchmarkRunning, benchmarkStepIndex < benchQueue.count else { return }
+        let elapsed = Date().timeIntervalSince(benchStepStart)
+        benchmarkStepRemainingSec = max(0, Int(ceil(benchStepDurationSec - elapsed)))
+        benchmarkStepProgress = min(1.0, max(0.0, elapsed / benchStepDurationSec))
+        benchmarkWarmingUp = (elapsed < benchWarmupSec)
+
+        if !benchmarkWarmingUp {
+            if snapshot.width > 0 { benchLastW = Int(snapshot.width) }
+            if snapshot.height > 0 { benchLastH = Int(snapshot.height) }
+            if snapshot.metalFXActive { benchMetalFXSeen = true }
+            if snapshot.transportFps > 0.5 { benchSigSamples.append(snapshot.transportFps) }
+            if snapshot.contentFps > 0.5 { benchGameSamples.append(snapshot.contentFps) }
+            if snapshot.outputFps > 0.5 { benchOutSamples.append(snapshot.outputFps) }
+            if snapshot.estimateMs > 0.01 { benchEstSamples.append(snapshot.estimateMs) }
+            if snapshot.latencyMs > 0.01 { benchLatSamples.append(snapshot.latencyMs) }
+        }
+
+        if elapsed >= benchStepDurationSec {
+            let p = benchQueue[benchmarkStepIndex]
+            let avg = { (arr: [Double]) -> Double in arr.isEmpty ? 0.0 : arr.reduce(0, +) / Double(arr.count) }
+            let low1 = { (arr: [Double]) -> Double in
+                guard !arr.isEmpty else { return 0.0 }
+                let s = arr.sorted()
+                return s[min(s.count - 1, max(0, Int(Double(s.count) * 0.05)))]
+            }
+            let res = BenchmarkResult(
+                profile: p,
+                inputWidth: benchLastW,
+                inputHeight: benchLastH,
+                avgSigHz: avg(benchSigSamples),
+                avgGameFps: avg(benchGameSamples),
+                avgOutFps: avg(benchOutSamples),
+                minOutFps: low1(benchOutSamples),
+                avgEstMs: avg(benchEstSamples),
+                avgLatMs: avg(benchLatSamples),
+                metalFXActive: benchMetalFXSeen,
+                sampleCount: benchOutSamples.count
+            )
+            benchmarkResults.append(res)
+            beginBenchmarkStep(index: benchmarkStepIndex + 1)
+        }
+    }
+
+    private func restoreSavedConfig() {
+        guard let saved = benchSavedConfig else { return }
+        benchSavedConfig = nil
+        setTargetMode(saved.targetMode)
+        setFgBackend(saved.fgBackend)
+        setQuality(saved.quality)
+        setHdmiCaptureMode(saved.hdmiCaptureMode)
+        setUpscaleMode(saved.upscaleMode)
+        setDirectPresent(saved.directPresent)
+        setShowStats(saved.showStats)
+    }
+
+    func cancelBenchmark() {
+        benchmarkRunning = false
+        bridge.stopAll()
+        restoreSavedConfig()
+        bannerInfo = "Benchmark cancelado. Se restauró tu configuración anterior."
+    }
+
+    private func finishBenchmark() {
+        benchmarkRunning = false
+        bridge.stopAll()
+        restoreSavedConfig()
+        saveBenchmarkJson()
+        showBenchmarkDashboard = true
+    }
+
+    func applyBenchmarkProfile(_ p: BenchmarkProfile) {
+        setTargetMode(p.targetMode)
+        setFgBackend(p.fgBackend)
+        setQuality(p.quality)
+        setHdmiCaptureMode(p.hdmiCaptureMode)
+        setUpscaleMode(p.upscaleMode)
+        setDirectPresent(p.directPresent)
+        showBenchmarkDashboard = false
+        bannerInfo = "Configuración aplicada desde Benchmark: \(p.name)"
+    }
+
+    var bestLatencyResult: BenchmarkResult? {
+        benchmarkResults
+            .filter { $0.profile.targetMode != 0 && $0.avgOutFps >= 55.0 }
+            .min(by: { $0.avgLatMs < $1.avgLatMs })
+    }
+
+    var bestQualityResult: BenchmarkResult? {
+        benchmarkResults
+            .filter { $0.profile.targetMode != 0 && $0.avgOutFps >= 55.0 }
+            .max(by: { a, b in
+                let scoreA = (a.profile.upscaleMode * 100) + (a.profile.hdmiCaptureMode * 50) + (a.profile.fgBackend * 35) + (a.profile.quality * 20)
+                let scoreB = (b.profile.upscaleMode * 100) + (b.profile.hdmiCaptureMode * 50) + (b.profile.fgBackend * 35) + (b.profile.quality * 20)
+                return scoreA < scoreB
+            })
+    }
+
+    func benchmarkSummaryText() -> String {
+        var lines = [
+            "PushFPS macOS Benchmark — \(metalDeviceName) · Pantalla \(screenMaxHz) Hz · \(benchmarkSourceLabel)",
+            String(repeating: "-", count: 78)
+        ]
+        for r in benchmarkResults {
+            lines.append(String(format: "%-38s | %dx%d %.0fHz -> %.1f FPS (min %.1f) | mov %.2fms | lat %.1fms | %@",
+                                (r.profile.name as NSString).utf8String ?? "",
+                                r.inputWidth, r.inputHeight, r.avgSigHz, r.avgOutFps, r.minOutFps,
+                                r.avgEstMs, r.avgLatMs, r.verdictText))
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private func saveBenchmarkJson() {
+        let cfgUrl = URL(fileURLWithPath: bridge.configFilePath)
+        let outUrl = cfgUrl.deletingLastPathComponent().appendingPathComponent("PushFPS-benchmark.json")
+        let rows: [[String: Any]] = benchmarkResults.map { r in
+            [
+                "id": r.profile.id,
+                "name": r.profile.name,
+                "input": r.profile.inputLabel,
+                "output": r.profile.outputLabel,
+                "resolution": "\(r.inputWidth)x\(r.inputHeight)",
+                "sigHz": round(r.avgSigHz * 10) / 10,
+                "gameFps": round(r.avgGameFps * 10) / 10,
+                "outFps": round(r.avgOutFps * 10) / 10,
+                "minOutFps": round(r.minOutFps * 10) / 10,
+                "estMs": round(r.avgEstMs * 100) / 100,
+                "latMs": round(r.avgLatMs * 10) / 10,
+                "metalFX": r.metalFXActive,
+                "verdict": r.verdictText
+            ]
+        }
+        let payload: [String: Any] = [
+            "gpu": metalDeviceName,
+            "screenMaxHz": screenMaxHz,
+            "source": benchmarkSourceLabel,
+            "durationPerModeSec": Int(benchStepDurationSec),
+            "results": rows
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: outUrl)
+            benchmarkJsonPath = outUrl.path
+        }
     }
 }
 
@@ -541,6 +888,9 @@ struct ContentView: View {
         }
         .preferredColorScheme(.dark)
         .frame(minWidth: 860, minHeight: 540)
+        .sheet(isPresented: $vm.showBenchmarkDashboard) {
+            BenchmarkDashboardView(vm: vm)
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { _ in
             isFullscreen = true
             NSApp.presentationOptions = [.fullScreen, .autoHideMenuBar, .autoHideDock]
@@ -583,6 +933,7 @@ struct HomeScreen: View {
                 if !vm.captureDevices.contains(where: { $0.isExternalCapture }) {
                     localSourcesCard
                 }
+                benchmarkCard
                 footerView
             }
             .padding(24)
@@ -1079,6 +1430,36 @@ struct HomeScreen: View {
         }
     }
 
+    private var benchmarkCard: some View {
+        let count = vm.benchmarkPlannedCount
+        let totalMin = Double(count * 30) / 60.0
+        let hasExternal = vm.captureDevices.contains(where: { $0.isExternalCapture })
+        return SectionCard(
+            title: "Benchmark",
+            subtitle: "Prueba automática de 30 s por modo (\(count) combinaciones · ~\(String(format: "%.1f", totalMin)) min): entradas \(hasExternal ? "HDMI 1080p / 2K" : "Test GTA VI"), Metal 16×16 / 8×8, PushFlow IA (RIFE ANE), VSync Off y salidas 2K / 4K MetalFX."
+        ) {
+            HStack(spacing: 10) {
+                Button("Ejecutar Benchmark (\(count) modos · 30 s c/u)") {
+                    vm.startBenchmark()
+                }
+                .buttonStyle(PrimaryButtonStyle())
+
+                if !vm.benchmarkResults.isEmpty {
+                    Button("Ver dashboard de resultados (\(vm.benchmarkResults.count))") {
+                        vm.showBenchmarkDashboard = true
+                    }
+                    .buttonStyle(SecondaryButtonStyle())
+                }
+
+                Spacer()
+
+                Text("\(vm.metalDeviceName) · \(vm.screenMaxHz) Hz")
+                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                    .foregroundColor(PushTheme.text3)
+            }
+        }
+    }
+
     private var footerView: some View {
         HStack {
             Text("PushFPS v4.9.0 · Puerto nativo macOS (Apple Silicon Metal + MetalFX 4K + Deband + VideoToolbox) · GPL-3.0")
@@ -1193,6 +1574,13 @@ struct PlayerScreen: View {
                             .padding(.top, showToolbar ? 10 : 14)
                     }
                     Spacer(minLength: 0)
+
+                    if vm.benchmarkRunning {
+                        benchmarkProgressBanner
+                            .frame(maxWidth: .infinity)
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 18)
+                    }
                 }
                 .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
             }
@@ -1436,6 +1824,49 @@ struct PlayerScreen: View {
         .cornerRadius(8)
     }
 
+    private var benchmarkProgressBanner: some View {
+        let s = vm.snapshot
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Text("BENCHMARK \(vm.benchmarkStepIndex + 1)/\(max(1, vm.benchmarkTotalSteps))")
+                    .font(.system(size: 11.5, weight: .black, design: .monospaced))
+                    .foregroundColor(PushTheme.accentDark)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(PushTheme.accent)
+                    .cornerRadius(6)
+                Text(vm.benchmarkStepName)
+                    .font(.system(size: 13.5, weight: .bold))
+                    .foregroundColor(PushTheme.text1)
+                Spacer()
+                Text(vm.benchmarkWarmingUp
+                     ? "Calentando… (\(vm.benchmarkStepRemainingSec) s)"
+                     : "Midiendo… \(vm.benchmarkStepRemainingSec) s restantes")
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .foregroundColor(vm.benchmarkWarmingUp ? PushTheme.warn : PushTheme.accent)
+                Button("Cancelar") { vm.cancelBenchmark() }
+                    .buttonStyle(SecondaryButtonStyle())
+            }
+            ProgressView(value: vm.benchmarkStepProgress)
+                .tint(PushTheme.accent)
+            HStack(spacing: 16) {
+                Text(String(format: "Res: %dx%d", s.width, s.height))
+                Text(String(format: "Salida: %.1f FPS", s.outputFps))
+                Text(String(format: "Motor: %.2f ms", s.estimateMs))
+                Text(String(format: "Latencia: %.1f ms", s.latencyMs))
+                Spacer()
+                Text("No cierres la ventana; al terminar verás el dashboard completo.")
+                    .foregroundColor(PushTheme.text3)
+            }
+            .font(.system(size: 11.5, design: .monospaced))
+            .foregroundColor(PushTheme.text2)
+        }
+        .padding(14)
+        .frame(maxWidth: 760)
+        .background(Color(red: 0.055, green: 0.065, blue: 0.088).opacity(0.94))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(PushTheme.accent.opacity(0.55), lineWidth: 1.2))
+        .cornerRadius(12)
+    }
+
     private func toggleFullscreen() {
         NSApp.keyWindow?.toggleFullScreen(nil)
     }
@@ -1555,6 +1986,184 @@ struct SecondaryButtonStyle: ButtonStyle {
             .background(PushTheme.cardAlt.opacity(configuration.isPressed ? 0.7 : 1.0))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(PushTheme.stroke, lineWidth: 1))
             .cornerRadius(8)
+    }
+}
+
+// MARK: - Benchmark Results Dashboard
+
+struct BenchmarkDashboardView: View {
+    @ObservedObject var vm: PushFPSViewModel
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text("Dashboard de Benchmark")
+                            .font(.system(size: 20, weight: .bold))
+                            .foregroundColor(PushTheme.text1)
+                        Text(vm.metalDeviceName)
+                            .font(.system(size: 11.5, weight: .bold))
+                            .foregroundColor(PushTheme.accentDark)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(PushTheme.accent)
+                            .cornerRadius(6)
+                    }
+                    Text("\(vm.benchmarkSourceLabel) · Pantalla \(vm.screenMaxHz) Hz · 30 s por modo (\(vm.benchmarkResults.count) perfiles medidos)")
+                        .font(.system(size: 12))
+                        .foregroundColor(PushTheme.text2)
+                }
+                Spacer()
+                Button(copied ? "Copiado ✓" : "Copiar resumen") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(vm.benchmarkSummaryText(), forType: .string)
+                    copied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { copied = false }
+                }
+                .buttonStyle(SecondaryButtonStyle())
+                Button("Cerrar") { vm.showBenchmarkDashboard = false }
+                    .buttonStyle(PrimaryButtonStyle())
+            }
+
+            // Auto-recommendations tailored to this exact Mac
+            if vm.bestLatencyResult != nil || vm.bestQualityResult != nil {
+                HStack(spacing: 12) {
+                    if let bestLat = vm.bestLatencyResult {
+                        recommendationCard(
+                            badge: "MEJOR LATENCIA",
+                            title: bestLat.profile.name,
+                            detail: String(format: "%.1f FPS · %.1f ms latencia · %.2f ms motor", bestLat.avgOutFps, bestLat.avgLatMs, bestLat.avgEstMs),
+                            profile: bestLat.profile
+                        )
+                    }
+                    if let bestQ = vm.bestQualityResult {
+                        recommendationCard(
+                            badge: "MEJOR CALIDAD 4K",
+                            title: bestQ.profile.name,
+                            detail: String(format: "%.1f FPS · %.1f ms latencia · %.2f ms motor", bestQ.avgOutFps, bestQ.avgLatMs, bestQ.avgEstMs),
+                            profile: bestQ.profile
+                        )
+                    }
+                }
+            }
+
+            // Results table
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Text("Modo probado").frame(maxWidth: .infinity, alignment: .leading)
+                    Text("Entrada").frame(width: 96, alignment: .leading)
+                    Text("Salida").frame(width: 82, alignment: .leading)
+                    Text("FPS (mín)").frame(width: 94, alignment: .trailing)
+                    Text("Motor").frame(width: 68, alignment: .trailing)
+                    Text("Latencia").frame(width: 72, alignment: .trailing)
+                    Text("Estado").frame(width: 76, alignment: .center)
+                    Text("").frame(width: 58)
+                }
+                .font(.system(size: 11, weight: .bold))
+                .foregroundColor(PushTheme.text3)
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(PushTheme.cardAlt)
+
+                Divider().background(PushTheme.stroke)
+
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(vm.benchmarkResults) { r in
+                            HStack(spacing: 8) {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(r.profile.name)
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .foregroundColor(PushTheme.text1)
+                                        .lineLimit(1)
+                                    Text("\(r.inputWidth)×\(r.inputHeight) @ \(String(format: "%.0f", r.avgSigHz)) Hz\(r.metalFXActive ? " · MetalFX" : "")")
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundColor(PushTheme.text3)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                                Text(r.profile.inputLabel)
+                                    .font(.system(size: 11.5)).foregroundColor(PushTheme.text2)
+                                    .frame(width: 96, alignment: .leading)
+
+                                Text(r.profile.outputLabel)
+                                    .font(.system(size: 11.5)).foregroundColor(PushTheme.text2)
+                                    .frame(width: 82, alignment: .leading)
+
+                                Text(String(format: "%.1f (%.0f)", r.avgOutFps, r.minOutFps))
+                                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                    .foregroundColor(PushTheme.text1)
+                                    .frame(width: 94, alignment: .trailing)
+
+                                Text(String(format: "%.2f ms", r.avgEstMs))
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .foregroundColor(PushTheme.text2)
+                                    .frame(width: 68, alignment: .trailing)
+
+                                Text(String(format: "%.1f ms", r.avgLatMs))
+                                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                    .foregroundColor(r.avgLatMs <= 22.0 ? PushTheme.accent : PushTheme.text1)
+                                    .frame(width: 72, alignment: .trailing)
+
+                                Text(r.verdictText)
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundColor(r.verdictColor)
+                                    .padding(.horizontal, 6).padding(.vertical, 2)
+                                    .background(r.verdictColor.opacity(0.14))
+                                    .cornerRadius(5)
+                                    .frame(width: 76, alignment: .center)
+
+                                Button("Usar") { vm.applyBenchmarkProfile(r.profile) }
+                                    .buttonStyle(SecondaryButtonStyle())
+                                    .frame(width: 58)
+                            }
+                            .padding(.horizontal, 12).padding(.vertical, 8)
+                            Divider().background(PushTheme.stroke)
+                        }
+                    }
+                }
+            }
+            .background(PushTheme.card)
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(PushTheme.stroke, lineWidth: 1))
+            .cornerRadius(10)
+
+            if !vm.benchmarkJsonPath.isEmpty {
+                Text("Reporte JSON guardado en: \(vm.benchmarkJsonPath)")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundColor(PushTheme.text3)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 880, minHeight: 540)
+        .background(PushTheme.bg)
+        .preferredColorScheme(.dark)
+    }
+
+    private func recommendationCard(badge: String, title: String, detail: String, profile: BenchmarkProfile) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(badge)
+                    .font(.system(size: 10, weight: .black, design: .monospaced))
+                    .foregroundColor(PushTheme.accent)
+                Text(title)
+                    .font(.system(size: 13.5, weight: .bold))
+                    .foregroundColor(PushTheme.text1)
+                    .lineLimit(1)
+                Text(detail)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundColor(PushTheme.text2)
+            }
+            Spacer()
+            Button("Aplicar") { vm.applyBenchmarkProfile(profile) }
+                .buttonStyle(PrimaryButtonStyle())
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity)
+        .background(PushTheme.card)
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(PushTheme.accent.opacity(0.4), lineWidth: 1))
+        .cornerRadius(10)
     }
 }
 
